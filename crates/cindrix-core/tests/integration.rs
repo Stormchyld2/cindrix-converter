@@ -475,13 +475,13 @@ fn a11_ink_coverage_average_versus_local_max() {
     assert_eq!(rep.pages_over_limit, vec![1]);
     // cross-check the average against Ghostscript's own ink_cov device
     let o = std::process::Command::new(&g.exe)
-        .env("GS_LIB", format!("{}:{}", gs_root().join("lib").display(), gs_root().join("Resource/Init").display()))
+        .env("GS_LIB", cindrix_core::gs::library_path(&gs_root()))
         .args(["-q", "-dBATCH", "-dNOPAUSE", "-sDEVICE=ink_cov", "-sOutputFile=-"])
         .arg(&input)
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&o.stdout).to_string();
-    let first: Vec<f64> = text.lines().next().unwrap().split_whitespace().take(4).filter_map(|x| x.parse::<f64>().ok()).collect();
+    let first: Vec<f64> = text.lines().find(|l| l.trim_start().starts_with(|c: char| c.is_ascii_digit())).unwrap().split_whitespace().take(4).filter_map(|x| x.parse::<f64>().ok()).collect();
     assert_eq!(first.len(), 4, "{text}");
     let gs_total = first[0] + first[1] + first[2] + first[3]; // ink_cov prints percentages
     assert!((gs_total - p1.avg_total).abs() < 0.6, "ink_cov {} vs raster {}", gs_total, p1.avg_total);

@@ -51,7 +51,7 @@ Status: initial agreed product direction, with implementation decisions and actu
 
 - Compact Windows desktop interface, drag/drop workspace, queue, print profile, color management, optimization, preflight report, output and history. Cindrix visual style; no decorative dashboard filler, no editor, project database or account.
 - JSON settings, presets and history on the local filesystem; versioned schema, atomic saves, recoverable invalid settings, no SQL/SQLite. Manage ICCs by local file selection; no network requests.
-- Show installed Ghostscript version, detected executable, configuration and validation tool status; actionable errors if missing. All tools invoked locally with safe arguments.
+- Show the bundled Ghostscript version, executable path, origin (bundled/custom/dev environment), required device availability and validation tool status; actionable errors if the bundled engine is missing or damaged. All tools invoked locally with safe arguments. The app is a self-contained portable folder: engine in `ghostscript/` next to the exe, data in `CindrixData/` next to the exe.
 - Support long book-size documents and a batch of cover/interior files without blocking UI; avoid unbounded memory or excessive parallelism; originals remain untouched.
 
 ## Non-goals
@@ -60,4 +60,4 @@ PDF authoring, layout editing, book assembly, cover/spine design, cloud conversi
 
 ## Open implementation decisions
 
-Pin supported Ghostscript Windows version; select lightweight PDF inspection and optional independent validation approach; choose precise ICC/TAC and black-preservation strategy; define screen visual details and packaging after owner review. These must be resolved with evidence, not silently assumed. No dependency adopted by this document.
+Resolved in Packages 1–3 (see GHOSTSCRIPT-RESEARCH.md and ARCHITECTURE.md): Ghostscript pinned to 10.08.1; lopdf-based inspection; ink via rendering. Originally open: Pin supported Ghostscript Windows version; select lightweight PDF inspection and optional independent validation approach; choose precise ICC/TAC and black-preservation strategy; define screen visual details and packaging after owner review. These must be resolved with evidence, not silently assumed. No dependency adopted by this document.

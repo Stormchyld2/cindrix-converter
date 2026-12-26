@@ -43,6 +43,8 @@ jobs:
           npm run build
 
       - name: Core tests against the real bundled Ghostscript (Windows)
+        id: coretests
+        continue-on-error: true
         shell: pwsh
         env:
           CINDRIX_GS_ROOT: ${{ github.workspace }}\ghostscript
@@ -86,6 +88,11 @@ jobs:
           # independent look at the outputs produced by the portable run
           Get-ChildItem $out | Select-Object Name, Length | Format-Table | Out-String | Tee-Object evidence\outputs.txt
           & .\target\release\cindrix-cli.exe inspect (Get-ChildItem $out -Filter *.pdf | Select-Object -First 1).FullName | Out-File evidence\inspect-first-output.txt
+
+      - name: Fail the run if the core tests failed
+        if: steps.coretests.outcome == 'failure'
+        shell: pwsh
+        run: throw "cargo test failed on Windows; see evidence/cargo-test.txt"
 
       - name: Upload evidence (no binaries)
         if: always()

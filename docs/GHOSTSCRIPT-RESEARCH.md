@@ -52,3 +52,24 @@ Refresh official sources at implementation time and record date, product, color/
 Owner intends personal use only; no distribution of the application. Artifex FAQ explicitly permits private use of unchanged Ghostscript without distribution under its AGPL release. Separate installation is the agreed architecture, not a blanket exemption if the application is later shared. Public repository is temporarily for development; public release of integrated software or bundled components is not approved. Review AGPL obligations if scope changes. No claim that the generated books are licensed under AGPL solely by conversion. Verify ICC/font rights separately.
 
 veraPDF is known as a PDF/A/UA validator; do not assume PDF/X support. Independent PDF/X validator availability and licensing remain open. If no appropriate validator can be configured, label compliance unverified and require external proof. Generic PDF parsing, metadata checks, Ghostscript self-report and raster preview are not full standards validators.
+
+## Package 1 verified findings (Ghostscript 10.08.1, 2026-12-26)
+
+Pinned release: Ghostscript **10.08.1**, the newest tag found on `ArtifexSoftware/ghostpdl-downloads` on this date. Windows installer `gs10081w64.exe`, SHA-256 `e661bfbbbbbd3935a5b6f26dd5e5856e3b1434288178a1132be1cdd5fc28adb8`. The installer is unpacked (7-Zip) rather than installed. The Linux development engine is the same version built from the official source tarball (SHA-256 `a5e504299d3a605b86d7306d73f8be37a4531a492de2bccc22f4c3ff3b1c6594`) with the Windows installer's `lib/Resource/iccprofiles` data. All behaviour below was measured by `cargo test -p cindrix-core` (integration tests) against real Ghostscript and an independent lopdf/qpdf/poppler/pypdf read-back; Windows results are in ACCEPTANCE.md.
+
+| Finding | Evidence / consequence |
+|---|---|
+| `-dPDFX=1` drops every source TrimBox/BleedBox and writes ArtBox = MediaBox (the documented trim-box failure, reproduced). | Test `a07_*` fails on raw output and passes after restoration. |
+| PDF/X-3 and X-4 keep existing boxes but fabricate TrimBox = MediaBox / BleedBox when absent and drop ArtBox when a TrimBox exists. | Fabricated boxes are treated as errors; the app restores the *source* boxes or, if the source had none, removes them. TrimBox is only reconstructed from bleed when the owner enables it. |
+| Default `AutoRotatePages` changes orientation; `-dAutoRotatePages=/None` keeps the visual orientation (rotation is baked into content, boxes rotated, `/Rotate` removed). | Geometry is compared in the visual frame, so rotated pages compare correctly. |
+| `-dUseCropBox/-dUseTrimBox` clip pages and drop boxes; `-dPDFFitPage` (even `=false`) forces Letter fit. | Never used. `-dUseMediaBox` only. |
+| Standard-14 fonts are not embedded even with `EmbedAllFonts=true` unless `AlwaysEmbed` lists them and `NeverEmbed` is emptied through `setdistillerparams`. | Plan builder emits the distiller dictionary. |
+| Unknown non-embedded fonts are silently substituted under the original name. | Detected from the log line `Loading font X (or substitute) from PATH`; strict mode fails substitutions. |
+| PDF/X-1a requires transparency flattening; `-r<dpi>` rasterizes only affected pages. | Default 600 dpi, owner-adjustable; unaffected pages stay vector (A10). |
+| PDF/A XMP uses single-quoted attributes. | Inspector parses both quote styles. |
+| Relative paths in definition files fail under SAFER. | ICC is staged to an ASCII temp path with `--permit-file-read`; SHA-256 identity guard against tampering. |
+| Verified flags: `-dKPreserve`, `-dRenderIntent`, `-dBlackPtComp`, `-dPreserveSeparation/-dPreserveDeviceN=false`, `-dPDFACompatibilityPolicy`, per-class image parameters, JPEG `QFactor`, `ink_cov`, `pamcmyk32`, `pgmraw`. | Used by the pipeline; required devices are probed at start. |
+
+**Independent validation.** No free PDF/X validator exists. The converter therefore reports PDF/X as *Unverified* (never *Verified*) and a `out.independent` check stays *Cannot verify*. PDF/A validation is wired to veraPDF when the owner points the app at an executable; it was not obtainable in the build environment, so PDF/A is also *Unverified* here.
+
+**Printer profiles** were taken from the printers' public documentation on 2026-12-26 (URLs and per-profile coverage are stored in each profile and shown in the Profiles screen). Items that cannot be machine-checked (for example crop marks, cover spine geometry, printer-specific colour proofs) are reported *Cannot verify* rather than passed. Mixam's file-upload guide could not be fetched; its profile is marked partial.

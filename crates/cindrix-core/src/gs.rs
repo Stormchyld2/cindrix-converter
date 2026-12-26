@@ -88,7 +88,7 @@ pub fn locate(app_dir: &Path, custom: Option<&Path>) -> Result<GsEngine> {
     probe(exe, root, "bundled")
 }
 
-fn library_path(root: &Path) -> OsString {
+pub fn library_path(root: &Path) -> OsString {
     let sep = if cfg!(windows) { ";" } else { ":" };
     let mut s = OsString::new();
     for (i, d) in [root.join("lib"), root.join("Resource").join("Init"), root.join("Resource"), root.join("iccprofiles")]

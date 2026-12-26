@@ -1,6 +1,6 @@
 # Development plan
 
-Status: documentation baseline, 2026-12-26. No application code or acceptance gate has been implemented. Target is a comprehensive but focused local converter, not a publishing suite. Preliminary estimate from planning: 3–5 development days for utility, potentially more for independent validation and Windows/print proof; not a commitment.
+Status: Packages 1–3 implemented 2026-12-26 on `feature/converter-packages-1-3`; remaining work is owner acceptance, Windows evidence review, PDF/A/PDF/X independent validation if the owner supplies a validator, and printer proofs. (Original baseline text follows.) Target is a comprehensive but focused local converter, not a publishing suite. Preliminary estimate from planning: 3–5 development days for utility, potentially more for independent validation and Windows/print proof; not a commitment.
 
 ## Package 1 — Capability and preservation spike
 
