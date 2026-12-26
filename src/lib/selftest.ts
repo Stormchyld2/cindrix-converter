@@ -47,7 +47,7 @@ export async function selftestRun() {
     // choose CMYK ICC for the default X-4 target if the library has one
     setColorMode("cmyk");
     app.settings!.outputDir = spec.outDir;
-    await sleep(300);
+    await until(() => app.conflicts.length === 0, 10000, "settings validation").catch((e) => rec("validation", false, `${e}: ${app.conflicts.map((c) => c.message).join(" | ")}`));
     const btn = q<HTMLButtonElement>('[data-testid="convert"]');
     rec("convert-button-enabled", !!btn && !btn.disabled, btn?.textContent ?? "missing");
     mark('btn!.click();');

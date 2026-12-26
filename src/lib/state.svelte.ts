@@ -285,6 +285,15 @@ export async function startConvert(overwriteApproved = false, only?: QueueItem[]
     toast("warn", "Choose an output folder first.");
     return;
   }
+  // Validate the current options right now: the debounced validation may not have caught up with the last edit.
+  clearTimeout(saveTimer);
+  try {
+    await api.saveSettings($state.snapshot(s) as T.Settings);
+    app.conflicts = await api.validate($state.snapshot(s.options) as T.Options);
+  } catch (e) {
+    toast("error", `Could not validate settings: ${errText(e)}`);
+    return;
+  }
   if (app.conflicts.length) {
     toast("error", "Fix the incompatible settings first: " + app.conflicts.map((c) => c.message).join(" "), 10000);
     return;
