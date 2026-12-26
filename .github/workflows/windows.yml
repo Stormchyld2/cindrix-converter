@@ -70,7 +70,7 @@ jobs:
           $out = "C:\Temp\out ü"; New-Item -ItemType Directory $out | Out-Null
           $res = "C:\Temp\selftest-result.json"
           $spec = @{ inputs = @("$fx\geometry_alternating.pdf", "$fx\geometry_mixed.pdf", "$fx\images.pdf");
-                     outDir = $out; icc = "$dest\ghostscript\iccprofiles\default_cmyk.icc"; result = $res; hold = 20000 } | ConvertTo-Json -Compress
+                     outDir = $out; icc = "$dest\ghostscript\iccprofiles\default_cmyk.icc"; result = $res; hold = 20000; expectReject = @("geometry_mixed.pdf", "images.pdf") } | ConvertTo-Json -Compress
           $env:CINDRIX_SELFTEST = $spec
           $p = Start-Process -FilePath "$dest\CindrixConverter.exe" -PassThru
           for ($i = 0; $i -lt 90 -and -not (Test-Path $res) -and -not $p.HasExited; $i++) { Start-Sleep -Seconds 2 }

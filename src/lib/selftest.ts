@@ -5,7 +5,7 @@
 import { api } from "./api";
 import { app, addPaths, refreshIcc, setColorMode } from "./state.svelte";
 
-interface Spec { inputs: string[]; outDir: string; icc?: string; result: string; hold?: number }
+interface Spec { inputs: string[]; outDir: string; icc?: string; result: string; hold?: number; expectReject?: string[] }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(fn: () => boolean, ms: number, what: string) {
   const t0 = Date.now();
@@ -56,7 +56,10 @@ export async function selftestRun() {
     await until(() => app.queue.every((x) => ["succeeded", "warning", "failed", "canceled"].includes(x.state)), 240000, "conversion").catch((e) => {
       rec("conversion-wait", false, `${e}; states=${app.queue.map((x) => x.state + ":" + x.message).join(" | ")}; toasts=${app.toasts.map((t) => t.text).join(" | ")}; conflicts=${app.conflicts.map((c) => c.message).join(" | ")}; running=${app.running}`);
     });
-    for (const it of app.queue) rec("convert:" + it.name, it.state === "succeeded" || it.state === "warning", `${it.state} ${it.readiness ?? ""} ${it.message}`);
+    for (const it of app.queue) {
+      if (spec.expectReject?.includes(it.name)) rec("expected-rejection:" + it.name, it.state === "failed" && it.message.includes("TrimBox") && !it.outputPath, `${it.state} ${it.readiness ?? ""} ${it.message}`);
+      else rec("convert:" + it.name, it.state === "succeeded" || it.state === "warning", `${it.state} ${it.readiness ?? ""} ${it.message}`);
+    }
     await sleep(300);
     rec("chips-rendered", document.querySelectorAll(".qrow .chip").length === app.queue.length, Array.from(document.querySelectorAll(".qrow .chip")).map((e) => e.textContent).join(" | "));
     const first = app.queue.find((x) => x.outputPath);
