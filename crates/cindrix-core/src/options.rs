@@ -541,7 +541,7 @@ pub fn build_plan(o: &ConversionOptions, p: &PlanPaths) -> Plan {
     ));
     if o.embed_all_fonts {
         // Ghostscript does not embed the standard-14 faces unless told to.
-        ps.push_str("<< /AlwaysEmbed [ /Helvetica /Helvetica-Bold /Helvetica-Oblique /Helvetica-BoldOblique /Times-Roman /Times-Bold /Times-Italic /Times-BoldItalic /Courier /Courier-Bold /Courier-Oblique /Courier-BoldOblique /Symbol /ZapfDingbats ] >> setdistillerparams\n");
+        ps.push_str("<< /NeverEmbed [ ] /AlwaysEmbed [ /Helvetica /Helvetica-Bold /Helvetica-Oblique /Helvetica-BoldOblique /Times-Roman /Times-Bold /Times-Italic /Times-BoldItalic /Courier /Courier-Bold /Courier-Oblique /Courier-BoldOblique /Symbol /ZapfDingbats ] >> setdistillerparams\n");
     }
     let name = if std.is_x() {
         ps.push_str(&x_def(o, p));

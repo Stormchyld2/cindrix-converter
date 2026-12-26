@@ -748,10 +748,14 @@ fn xmp_value(xmp: &str, tag: &str) -> Option<String> {
         let rest = &xmp[i + open.len()..];
         return rest.find('<').map(|e| rest[..e].trim().to_string());
     }
-    let attr = format!(":{}=\"", tag);
-    if let Some(i) = xmp.find(&attr) {
-        let rest = &xmp[i + attr.len()..];
-        return rest.find('"').map(|e| rest[..e].to_string());
+    for q in ['"', '\''] {
+        let attr = format!(":{}={}", tag, q);
+        if let Some(i) = xmp.find(&attr) {
+            let rest = &xmp[i + attr.len()..];
+            if let Some(e) = rest.find(q) {
+                return Some(rest[..e].to_string());
+            }
+        }
     }
     None
 }

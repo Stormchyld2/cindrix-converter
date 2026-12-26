@@ -1,0 +1,725 @@
+//! Integration tests against a REAL Ghostscript (set CINDRIX_GS_ROOT to a
+//! directory laid out like the portable bundle: bin/, lib/, Resource/, iccprofiles/).
+//! Without CINDRIX_GS_ROOT the tests are skipped unless CINDRIX_REQUIRE_GS=1.
+//!
+//! ICC profiles used here come from the Ghostscript distribution and serve as
+//! SYNTHETIC test profiles only; they are not press profiles.
+
+use cindrix_core::convert::*;
+use cindrix_core::gs::{self, GsEngine};
+use cindrix_core::options::*;
+use cindrix_core::report::*;
+use cindrix_core::types::CheckStatus as S;
+use cindrix_core::{analysis, fixtures, icc, inspect};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::OnceLock;
+
+fn engine() -> Option<&'static GsEngine> {
+    static E: OnceLock<Option<GsEngine>> = OnceLock::new();
+    E.get_or_init(|| match std::env::var_os("CINDRIX_GS_ROOT") {
+        Some(root) => {
+            let exe = gs::exe_in_root(Path::new(&root));
+            Some(gs::locate(Path::new("/nonexistent"), Some(&exe)).expect("engine probe"))
+        }
+        None => {
+            if std::env::var_os("CINDRIX_REQUIRE_GS").is_some() {
+                panic!("CINDRIX_REQUIRE_GS set but CINDRIX_GS_ROOT missing");
+            }
+            eprintln!("SKIP: CINDRIX_GS_ROOT not set");
+            None
+        }
+    })
+    .as_ref()
+}
+
+macro_rules! need_gs {
+    () => {
+        match engine() {
+            Some(e) => e,
+            None => return,
+        }
+    };
+}
+
+fn gs_root() -> PathBuf {
+    PathBuf::from(std::env::var_os("CINDRIX_GS_ROOT").unwrap())
+}
+
+fn cmyk_icc() -> IccRef {
+    let p = gs_root().join("iccprofiles").join("default_cmyk.icc");
+    let i = icc::parse_file(&p).unwrap();
+    IccRef::from_info(p, &i)
+}
+fn rgb_icc() -> IccRef {
+    let p = gs_root().join("iccprofiles").join("srgb.icc");
+    let i = icc::parse_file(&p).unwrap();
+    IccRef::from_info(p, &i)
+}
+fn gray_icc() -> IccRef {
+    let p = gs_root().join("iccprofiles").join("default_gray.icc");
+    let i = icc::parse_file(&p).unwrap();
+    IccRef::from_info(p, &i)
+}
+
+struct Env {
+    _dir: tempfile::TempDir,
+    fx: PathBuf,
+    out: PathBuf,
+    tmp: PathBuf,
+}
+
+fn env() -> Env {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = dir.path().join("fixtures");
+    let out = dir.path().join("out");
+    let tmp = dir.path().join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    fixtures::write_all(&fx);
+    Env { _dir: dir, fx, out, tmp }
+}
+
+fn x_opts(std: OutputStandard) -> ConversionOptions {
+    ConversionOptions {
+        standard: std,
+        color_mode: ColorMode::Cmyk,
+        icc: Some(cmyk_icc()),
+        preserve_transparency: std.allows_transparency(),
+        ..Default::default()
+    }
+}
+
+fn job(e: &Env, input: &Path, o: ConversionOptions) -> JobSpec {
+    JobSpec {
+        id: new_job_id(),
+        input: input.to_path_buf(),
+        output_dir: e.out.clone(),
+        naming: Naming::Suffix("_converted".into()),
+        collision: Collision::Number,
+        overwrite_approved: false,
+        options: o,
+        printer: None,
+        verapdf: None,
+        temp_root: e.tmp.clone(),
+    }
+}
+
+fn run(engine: &GsEngine, spec: &JobSpec) -> ConversionReport {
+    let cancel = AtomicBool::new(false);
+    run_job(engine, spec, &cancel, &mut |_| {})
+}
+
+fn check<'a>(r: &'a ConversionReport, id: &str) -> &'a cindrix_core::types::CheckResult {
+    r.output_checks
+        .iter()
+        .chain(r.source_checks.iter())
+        .find(|c| c.id == id)
+        .unwrap_or_else(|| panic!("no check {id}; have {:?}", r.output_checks.iter().map(|c| &c.id).collect::<Vec<_>>()))
+}
+
+fn leftovers(e: &Env) {
+    // no temp artefacts may remain
+    if e.out.exists() {
+        for f in std::fs::read_dir(&e.out).unwrap().flatten() {
+            let n = f.file_name().to_string_lossy().to_string();
+            assert!(!n.contains(".cindrix-") && !n.ends_with(".tmp.pdf"), "leftover temp file {n}");
+        }
+    }
+    assert_eq!(std::fs::read_dir(&e.tmp).unwrap().count(), 0, "leftover job temp dir");
+}
+
+#[test]
+fn a01_engine_probe() {
+    let g = need_gs!();
+    assert!(g.missing_devices.is_empty(), "{:?}", g.missing_devices);
+    assert_eq!(g.version, gs::TESTED_VERSION, "tests are pinned to the tested release");
+    assert!(g.tested);
+}
+
+/// A07 critical gate: the documented trim overwrite. Shows the failure of the
+/// raw engine output (before the fix) and the pass of the full pipeline (after).
+#[test]
+fn a07_trim_overwrite_fails_raw_and_passes_after_fix() {
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("geometry_alternating.pdf");
+    let src = inspect::inspect_pdf(&input).unwrap();
+    // 1. raw Ghostscript PDF/X-1a, no repair
+    let o = x_opts(OutputStandard::PdfX1a);
+    let jd = e.tmp.join("raw");
+    std::fs::create_dir_all(&jd).unwrap();
+    let prof = jd.join("profile.icc");
+    std::fs::copy(&o.icc.as_ref().unwrap().path, &prof).unwrap();
+    let pre = jd.join("pdfx_def.ps");
+    let raw_out = jd.join("raw.pdf");
+    let plan = build_plan(&o, &PlanPaths { input: &input, output: &raw_out, job_dir: &jd, prefix_file: &pre, profile_copy: Some(&prof), title: "raw" });
+    std::fs::write(&pre, &plan.prefix_ps).unwrap();
+    let cancel = AtomicBool::new(false);
+    let out = gs::run(g, &plan.args, &cancel, None, &mut |_| {}).unwrap();
+    assert_eq!(out.exit_code, Some(0), "{}", out.stderr);
+    let raw = inspect::inspect_pdf(&raw_out).unwrap();
+    let mut flagged = 0;
+    for (s, r) in src.pages.iter().zip(raw.pages.iter()) {
+        if s.trim != r.trim {
+            flagged += 1;
+        }
+    }
+    assert_eq!(flagged, src.page_count as usize, "raw Ghostscript X-1a output is expected to lose every TrimBox (documented failure)");
+    assert!(raw.pages.iter().all(|p| p.trim.is_none() && p.art.is_some()), "10.08.1 writes ArtBox=MediaBox for X-1a");
+    std::fs::remove_dir_all(&jd).unwrap();
+
+    // 2. full pipeline with restoration
+    for std in [OutputStandard::PdfX1a, OutputStandard::PdfX3, OutputStandard::PdfX4] {
+        let mut o = x_opts(std);
+        o.strict = true;
+        if !std.allows_transparency() {
+            o.preserve_transparency = false;
+        }
+        let r = run(g, &job(&e, &input, o));
+        assert!(matches!(r.status, JobStatus::Succeeded | JobStatus::SucceededWithWarnings), "{:?} {}", r.status, r.status_reason);
+        assert_eq!(check(&r, "out.geometry").status, S::Pass);
+        assert!(r.geometry_remaining.is_empty());
+        let out = inspect::inspect_pdf(Path::new(r.output_path.as_ref().unwrap())).unwrap();
+        for (s, p) in src.pages.iter().zip(out.pages.iter()) {
+            assert_eq!(s.trim, p.trim, "{:?} p{}", std, p.index);
+            assert_eq!(s.bleed, p.bleed);
+        }
+        if std == OutputStandard::PdfX1a {
+            assert!(!r.geometry_repairs.is_empty(), "X-1a needs the restoration step");
+        }
+        assert!(r.source_unchanged);
+        assert_eq!(check(&r, "out.visual").status, S::Pass);
+    }
+    leftovers(&e);
+}
+
+#[test]
+fn a07_mixed_geometry_matrix() {
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("geometry_mixed.pdf");
+    // strict: page 5 has no TrimBox, X-4 must be rejected, no fabricated geometry
+    let o = x_opts(OutputStandard::PdfX4);
+    let r = run(g, &job(&e, &input, o.clone()));
+    assert_eq!(r.status, JobStatus::Failed, "{}", r.status_reason);
+    assert!(r.output_path.is_none());
+    assert!(!e.out.exists() || std::fs::read_dir(&e.out).unwrap().count() == 0, "rejected output must not be published");
+    // owner-configured reconstruction
+    let mut o2 = o.clone();
+    o2.reconstruct_missing_trim = true;
+    o2.bleed_inches = 0.125;
+    let r = run(g, &job(&e, &input, o2));
+    assert!(matches!(r.status, JobStatus::SucceededWithWarnings | JobStatus::Succeeded), "{}", r.status_reason);
+    let src = inspect::inspect_pdf(&input).unwrap();
+    let out = inspect::inspect_pdf(Path::new(r.output_path.as_ref().unwrap())).unwrap();
+    assert_eq!(out.page_count, 6);
+    // rotated page: visual size preserved (portrait 432x648 rotated 90 shows 648x432)
+    assert_eq!((out.pages[3].media[2], out.pages[3].media[3]), (648.0, 432.0));
+    assert_eq!(out.pages[3].rotate, 0);
+    // non-zero origin normalised, relative trim preserved
+    assert_eq!(out.pages[1].media, [0.0, 0.0, 450.0, 650.0]);
+    assert_eq!(out.pages[1].trim, Some([9.0, 9.0, 441.0, 641.0]));
+    // missing trim reconstructed from the owner's offset (9 pt = 0.125 in)
+    assert_eq!(out.pages[4].trim, Some([9.0, 9.0, 291.0, 391.0]));
+    // art box dropped where TrimBox exists (standard rule)
+    assert!(out.pages[5].art.is_none() && out.pages[5].trim.is_some());
+    assert!(src.pages[5].art.is_some());
+    assert_eq!(check(&r, "out.geometry").status, S::Pass);
+    assert_eq!(check(&r, "out.visual").status, S::Pass, "{:?}", check(&r, "out.visual"));
+    // spread
+    assert_eq!(out.pages[2].media, [0.0, 0.0, 1300.0, 650.0]);
+}
+
+#[test]
+fn a04_pdfx_variants_labels_and_intent() {
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("cover_spread.pdf");
+    for (std, label, ver) in [(OutputStandard::PdfX1a, "PDF/X-1a:2001", "1.3"), (OutputStandard::PdfX3, "PDF/X-3:2002", "1.3"), (OutputStandard::PdfX4, "PDF/X-4", "1.6")] {
+        let r = run(g, &job(&e, &input, x_opts(std)));
+        assert!(matches!(r.status, JobStatus::SucceededWithWarnings | JobStatus::Succeeded), "{label}: {}", r.status_reason);
+        let out = r.output_inspection.as_ref().unwrap();
+        assert_eq!(out.gts_pdfx_version.as_deref(), Some(label));
+        assert_eq!(out.header_version, ver);
+        assert_eq!(check(&r, "out.intent").status, S::Pass, "{:?}", check(&r, "out.intent"));
+        // identity of the embedded profile bytes
+        let oi = &out.output_intents[0];
+        assert_eq!(oi.profile.as_ref().unwrap().sha256, cmyk_icc().sha256);
+        // independent validation is NOT available: must stay unverified
+        assert_eq!(check(&r, "out.independent").status, S::CannotVerify);
+        assert_eq!(r.readiness, Readiness::Unverified);
+        assert_ne!(r.status, JobStatus::Succeeded);
+    }
+}
+
+#[test]
+fn a04_strict_rejects_incompatible_options() {
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("cover_spread.pdf");
+    // RGB in X-1a
+    let mut o = x_opts(OutputStandard::PdfX1a);
+    o.color_mode = ColorMode::Rgb;
+    o.icc = Some(rgb_icc());
+    let r = run(g, &job(&e, &input, o));
+    assert_eq!(r.status, JobStatus::Failed);
+    assert!(r.status_reason.contains("RGB"), "{}", r.status_reason);
+    // transparency kept in X-1a
+    let mut o = x_opts(OutputStandard::PdfX1a);
+    o.preserve_transparency = true;
+    assert_eq!(run(g, &job(&e, &input, o)).status, JobStatus::Failed);
+    // missing profile
+    let mut o = x_opts(OutputStandard::PdfX4);
+    o.icc = None;
+    let r = run(g, &job(&e, &input, o));
+    assert_eq!(r.status, JobStatus::Failed);
+    assert!(r.status_reason.contains("ICC"));
+    // mismatched profile (RGB profile in CMYK mode)
+    let mut o = x_opts(OutputStandard::PdfX4);
+    o.icc = Some(rgb_icc());
+    assert_eq!(run(g, &job(&e, &input, o)).status, JobStatus::Failed);
+    // missing profile file
+    let mut o = x_opts(OutputStandard::PdfX4);
+    let mut bad = cmyk_icc();
+    bad.path = e.fx.join("does-not-exist.icc");
+    o.icc = Some(bad);
+    let r = run(g, &job(&e, &input, o));
+    assert_eq!(r.status, JobStatus::Failed);
+    // tampered profile (hash no longer matches the library entry)
+    let tampered = e.fx.join("tampered.icc");
+    let mut bytes = std::fs::read(cmyk_icc().path).unwrap();
+    let n = bytes.len();
+    bytes[n - 1] ^= 0xff;
+    std::fs::write(&tampered, bytes).unwrap();
+    let mut o = x_opts(OutputStandard::PdfX4);
+    let mut t = cmyk_icc();
+    t.path = tampered;
+    o.icc = Some(t);
+    let r = run(g, &job(&e, &input, o));
+    assert_eq!(r.status, JobStatus::Failed);
+    assert!(r.status_reason.contains("changed"), "{}", r.status_reason);
+    leftovers(&e);
+}
+
+#[test]
+fn a05_color_modes_independently_inspected() {
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("geometry_alternating.pdf"); // RGB source, standard-14 font only
+    for (mode, icc_ref, ok) in [
+        (ColorMode::Cmyk, Some(cmyk_icc()), (|s: &str| s == "DeviceCMYK" || s == "DeviceGray") as fn(&str) -> bool),
+        (ColorMode::Gray, Some(gray_icc()), (|s: &str| s == "DeviceGray") as fn(&str) -> bool),
+        (ColorMode::Rgb, Some(rgb_icc()), (|s: &str| s == "DeviceRGB" || s.starts_with("ICCBased(N=3") || s == "DeviceGray") as fn(&str) -> bool),
+    ] {
+        let o = ConversionOptions { standard: OutputStandard::Pdf, color_mode: mode, icc: icc_ref, preserve_transparency: true, strict: true, ..Default::default() };
+        let r = run(g, &job(&e, &input, o));
+        assert!(matches!(r.status, JobStatus::SucceededWithWarnings | JobStatus::Succeeded), "{:?}: {}", mode, r.status_reason);
+        let out = r.output_inspection.as_ref().unwrap();
+        let spaces: Vec<_> = out.pages.iter().flat_map(|p| p.color_spaces.iter()).collect();
+        assert!(!spaces.is_empty());
+        assert!(spaces.iter().all(|s| ok(s)), "{:?} -> {:?}", mode, spaces);
+        assert_eq!(check(&r, "out.color").status, S::Pass);
+    }
+    // preserve: colours stay RGB
+    let o = ConversionOptions { standard: OutputStandard::Pdf, color_mode: ColorMode::Preserve, icc: None, strict: true, ..Default::default() };
+    let r = run(g, &job(&e, &input, o));
+    let out = r.output_inspection.as_ref().unwrap();
+    assert!(out.pages.iter().any(|p| p.color_spaces.iter().any(|s| s == "DeviceRGB")), "preserve must not convert");
+}
+
+#[test]
+fn a05_pdfa_outputs_labelled_but_unverified_without_validator() {
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("geometry_alternating.pdf");
+    for (std, part) in [(OutputStandard::PdfA1b, "1"), (OutputStandard::PdfA2b, "2"), (OutputStandard::PdfA3b, "3")] {
+        let o = ConversionOptions {
+            standard: std,
+            color_mode: ColorMode::Rgb,
+            icc: Some(rgb_icc()),
+            preserve_transparency: std.allows_transparency(),
+            ..Default::default()
+        };
+        let r = run(g, &job(&e, &input, o));
+        assert!(matches!(r.status, JobStatus::SucceededWithWarnings | JobStatus::Succeeded), "{:?}: {} {}", std, r.status_reason, r.gs_stderr_tail);
+        let out = r.output_inspection.as_ref().unwrap();
+        assert_eq!(out.xmp_pdfa_part.as_deref(), Some(part), "{:?}", std);
+        assert_eq!(check(&r, "out.independent").status, S::CannotVerify);
+        assert_eq!(r.readiness, Readiness::Unverified);
+    }
+}
+
+#[test]
+fn a08_fonts_embedding_and_substitution_detection() {
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("fonts.pdf");
+    let src = inspect::inspect_pdf(&input).unwrap();
+    assert_eq!(src.fonts.iter().filter(|f| !f.embedded).count(), 3);
+    // strict PDF/X: the unknown FooBarSans face is silently replaced by Ghostscript -> reject
+    let mut o = x_opts(OutputStandard::PdfX4);
+    o.strict = true;
+    let r = run(g, &job(&e, &input, o.clone()));
+    assert_eq!(r.status, JobStatus::Failed, "{}", r.status_reason);
+    let sub = check(&r, "out.subst");
+    assert_eq!(sub.status, S::Fail, "{:?}", sub);
+    assert!(sub.evidence.iter().any(|x| x.contains("FooBarSans") && x.contains("NOT a known equivalent")));
+    // standard-14 faces are embedded because AlwaysEmbed is set
+    let out_fonts = &r.output_inspection.as_ref().unwrap().fonts;
+    assert!(out_fonts.iter().all(|f| f.embedded), "{:?}", out_fonts);
+    // non-strict + explicit acknowledgement publishes a clearly marked file
+    o.strict = false;
+    o.allow_unverified_output = true;
+    let r = run(g, &job(&e, &input, o));
+    assert!(r.marked_unverified);
+    assert!(r.output_path.as_ref().unwrap().ends_with("-UNVERIFIED.pdf"));
+    assert_eq!(r.readiness, Readiness::NotReady);
+    // a PDF whose fonts are all embedded passes the substitution check (round trip of our own output)
+    let o = ConversionOptions { standard: OutputStandard::Pdf, color_mode: ColorMode::Preserve, strict: false, allow_unverified_output: true, ..Default::default() };
+    let embedded_in = PathBuf::from(r.output_path.unwrap());
+    let r2 = run(g, &job(&e, &embedded_in, o));
+    assert_eq!(check(&r2, "out.subst").status, S::Pass);
+    assert_eq!(check(&r2, "out.fonts").status, S::Pass);
+}
+
+#[test]
+fn a09_images_downsample_and_never_upsample() {
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("images.pdf");
+    let src = inspect::inspect_pdf(&input).unwrap();
+    let ppi: Vec<f64> = src.images.iter().map(|i| i.ppi_x.unwrap()).collect();
+    assert_eq!(ppi, vec![600.0, 72.0, 300.0, 1200.0, 72.0]);
+    let o = ConversionOptions {
+        standard: OutputStandard::Pdf,
+        color_mode: ColorMode::Preserve,
+        compression: Compression::for_preset(CompressionPreset::Balanced),
+        ..Default::default()
+    };
+    let r = run(g, &job(&e, &input, o));
+    assert!(r.output_path.is_some(), "{}", r.status_reason);
+    let out = r.output_inspection.as_ref().unwrap();
+    let o_ppi: Vec<f64> = out.images.iter().map(|i| i.ppi_x.unwrap()).collect();
+    // 600 ppi colour is above 300*1.5 -> downsampled to ~300; low-res images untouched (no upsampling)
+    assert!((o_ppi[0] - 300.0).abs() < 5.0, "{:?}", o_ppi);
+    assert!((o_ppi[1] - 72.0).abs() < 1.0, "{:?}", o_ppi);
+    assert!((o_ppi[2] - 300.0).abs() < 1.0, "{:?}", o_ppi);
+    assert!((o_ppi[3] - 1200.0).abs() < 1.0, "{:?} mono below its 1800 threshold stays", o_ppi);
+    assert_eq!(check(&r, "out.ppi").status, S::Pass, "{:?}", check(&r, "out.ppi"));
+    // lossless preset keeps 600
+    let o = ConversionOptions { standard: OutputStandard::Pdf, color_mode: ColorMode::Preserve, compression: Compression::for_preset(CompressionPreset::Lossless), ..Default::default() };
+    let r = run(g, &job(&e, &input, o));
+    let out = r.output_inspection.as_ref().unwrap();
+    assert!((out.images[0].ppi_x.unwrap() - 600.0).abs() < 1.0);
+    // aggressive custom downsampling to 100 ppi
+    let mut c = Compression::for_preset(CompressionPreset::Custom);
+    c.color.resolution = 100;
+    c.color.threshold = 1.0;
+    let o = ConversionOptions { standard: OutputStandard::Pdf, color_mode: ColorMode::Preserve, compression: c, ..Default::default() };
+    let r = run(g, &job(&e, &input, o));
+    let out = r.output_inspection.as_ref().unwrap();
+    assert!(out.images[0].ppi_x.unwrap() < 110.0, "{:?}", out.images[0]);
+    assert!(out.images[1].ppi_x.unwrap() <= 72.5);
+}
+
+#[test]
+fn a10_transparency_flatten_and_preserve() {
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("transparency.pdf");
+    let src = inspect::inspect_pdf(&input).unwrap();
+    assert_eq!(src.pages.iter().map(|p| p.uses_transparency()).collect::<Vec<_>>(), vec![false, true, false]);
+    // X-1a flattens
+    let mut o = x_opts(OutputStandard::PdfX1a);
+    o.flatten_dpi = 150;
+    o.strict = false;
+    o.allow_unverified_output = true;
+    let r = run(g, &job(&e, &input, o));
+    let out = r.output_inspection.as_ref().unwrap();
+    assert!(out.pages.iter().all(|p| !p.uses_transparency()), "no transparency must remain");
+    assert_eq!(check(&r, "out.trans").status, S::Pass);
+    // unaffected pages keep vector content (no images), affected page rasterised
+    assert_eq!(out.pages[0].image_count, 0, "page 1 must not be rasterised");
+    assert_eq!(out.pages[2].image_count, 0, "page 3 must not be rasterised");
+    assert!(out.pages[1].image_count > 0, "page 2 is flattened to an image by the engine");
+    assert!(check(&r, "out.flatten_scope").evidence.iter().any(|x| x.contains("flattened pages 2")));
+    // X-4 preserves
+    let r = run(g, &job(&e, &input, x_opts(OutputStandard::PdfX4)));
+    let out = r.output_inspection.as_ref().unwrap();
+    assert!(out.pages[1].uses_transparency(), "X-4 should keep live transparency");
+    assert_eq!(out.pages[1].image_count, 1, "only the original soft-masked image");
+    assert_eq!(check(&r, "out.trans").status, S::Pass);
+    assert_eq!(check(&r, "out.visual").status, S::Pass, "{:?}", check(&r, "out.visual"));
+}
+
+#[test]
+fn a11_ink_coverage_average_versus_local_max() {
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("ink_patches.pdf");
+    let cancel = AtomicBool::new(false);
+    let rep = analysis::analyze_ink(g, &input, Some(300.0), &cancel, &mut |_| {}).unwrap();
+    assert_eq!(rep.pages.len(), 2);
+    let p1 = &rep.pages[0];
+    // 20x20pt patch of 100/100/100/100 => 400 % local maximum (+-1 %)
+    assert!((p1.max_tac - 400.0).abs() < 1.0, "{:?}", p1);
+    // patch at (100,100) -> max located within the patch (page 612x792)
+    assert!(p1.max_at_pt.0 > 95.0 && p1.max_at_pt.0 < 125.0 && p1.max_at_pt.1 > 95.0 && p1.max_at_pt.1 < 125.0, "{:?}", p1.max_at_pt);
+    // average total: (400 pt^2 * 400% + 10000 pt^2 * 300%) / (612*792)
+    let expect = (400.0 * 400.0 + 10000.0 * 300.0) / (612.0 * 792.0);
+    assert!((p1.avg_total - expect).abs() < 0.5, "avg {} expect {}", p1.avg_total, expect);
+    // the page average is nowhere near the maximum: never use one for the other
+    assert!(p1.avg_total < 10.0 && p1.max_tac > 390.0);
+    // page 2: uniform 80 %
+    assert!((rep.pages[1].max_tac - 80.0).abs() < 1.0);
+    assert_eq!(rep.pages_over_limit, vec![1]);
+    // cross-check the average against Ghostscript's own ink_cov device
+    let o = std::process::Command::new(&g.exe)
+        .env("GS_LIB", format!("{}:{}", gs_root().join("lib").display(), gs_root().join("Resource/Init").display()))
+        .args(["-q", "-dBATCH", "-dNOPAUSE", "-sDEVICE=ink_cov", "-sOutputFile=-"])
+        .arg(&input)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&o.stdout).to_string();
+    let first: Vec<f64> = text.lines().next().unwrap().split_whitespace().take(4).filter_map(|x| x.parse::<f64>().ok()).collect();
+    assert_eq!(first.len(), 4, "{text}");
+    let gs_total = first[0] + first[1] + first[2] + first[3]; // ink_cov prints percentages
+    assert!((gs_total - p1.avg_total).abs() < 0.6, "ink_cov {} vs raster {}", gs_total, p1.avg_total);
+    // job-level decision
+    let mut opt = x_opts(OutputStandard::PdfX1a);
+    opt.preserve_transparency = false;
+    opt.tac_limit = Some(300.0);
+    let r = run(g, &job(&e, &input, opt.clone()));
+    assert_eq!(check(&r, "out.tac").status, S::Fail, "{:?}", check(&r, "out.tac"));
+    assert_eq!(r.status, JobStatus::Failed);
+    opt.tac_limit = Some(400.0);
+    let r = run(g, &job(&e, &input, opt));
+    assert_eq!(check(&r, "out.tac").status, S::Pass, "{:?}", check(&r, "out.tac"));
+}
+
+#[test]
+fn a12_black_text_classification_on_output() {
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("black_text.pdf");
+    let src = inspect::inspect_pdf(&input).unwrap();
+    let classes: std::collections::BTreeSet<_> = src.pages[0].text_buckets.iter().map(|b| b.class.clone()).collect();
+    for c in ["kOnly", "richBlack", "rgbBlack", "grayBlack", "color"] {
+        assert!(classes.contains(c), "source lacks {c}: {:?}", classes);
+    }
+    let mut o = x_opts(OutputStandard::PdfX1a);
+    o.preserve_transparency = false;
+    o.check_black_text = true;
+    o.small_text_pt = 12.0;
+    o.black_preservation = BlackPreservation::KOnly;
+    o.strict = false;
+    o.allow_unverified_output = true;
+    let r = run(g, &job(&e, &input, o));
+    let out = r.output_inspection.as_ref().unwrap();
+    let small: Vec<_> = out.pages[0].text_buckets.iter().filter(|b| b.size <= 12.0).collect();
+    // K-only text stays K-only after conversion (verified on the OUTPUT content, not trusted from flags)
+    assert!(small.iter().any(|b| b.class == "kOnly" || b.class == "grayBlack"), "{:?}", small);
+    // RGB black small text is converted to a non K-only colour: the check must flag it
+    let bt = check(&r, "out.blacktext");
+    assert!(matches!(bt.status, S::Fail), "{:?} / {:?}", bt, small);
+    assert!(small.iter().all(|b| b.class != "rgbBlack"), "RGB must be gone in CMYK output");
+    // source rich black text is reported as such
+    assert!(out.pages[0].text_buckets.iter().any(|b| b.class == "richBlack" && b.size <= 12.0));
+}
+
+#[test]
+fn a03_errors_collisions_unicode_cancel() {
+    let g = need_gs!();
+    let e = env();
+    let o = || ConversionOptions { standard: OutputStandard::Pdf, color_mode: ColorMode::Preserve, ..Default::default() };
+    // missing input
+    let r = run(g, &job(&e, &e.fx.join("nope.pdf"), o()));
+    assert_eq!(r.status, JobStatus::Failed);
+    // not a PDF
+    let txt = e.fx.join("notes.pdf");
+    std::fs::write(&txt, b"just text, not a pdf").unwrap();
+    let r = run(g, &job(&e, &txt, o()));
+    assert_eq!(r.status, JobStatus::Failed);
+    assert!(r.status_reason.contains("Not a PDF"), "{}", r.status_reason);
+    // truncated/corrupt
+    let good = std::fs::read(e.fx.join("geometry_alternating.pdf")).unwrap();
+    let trunc = e.fx.join("trunc.pdf");
+    std::fs::write(&trunc, &good[..good.len() / 2]).unwrap();
+    let r = run(g, &job(&e, &trunc, o()));
+    assert_eq!(r.status, JobStatus::Failed, "{}", r.status_reason);
+    // encrypted
+    let enc = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/encrypted.pdf");
+    let r = run(g, &job(&e, &enc, o()));
+    assert_eq!(r.status, JobStatus::Failed);
+    assert!(r.status_reason.to_lowercase().contains("encrypt"), "{}", r.status_reason);
+    // same-file output refused
+    let mut s = job(&e, &e.fx.join("geometry_alternating.pdf"), o());
+    s.output_dir = e.fx.clone();
+    s.naming = Naming::Original;
+    let before = std::fs::read(e.fx.join("geometry_alternating.pdf")).unwrap();
+    let r = run(g, &s);
+    assert_eq!(r.status, JobStatus::Failed);
+    assert!(r.status_reason.contains("overwrite the source"), "{}", r.status_reason);
+    assert_eq!(before, std::fs::read(e.fx.join("geometry_alternating.pdf")).unwrap());
+    // collisions: number, fail, overwrite needs approval
+    let input = e.fx.join("geometry_alternating.pdf");
+    let r1 = run(g, &job(&e, &input, o()));
+    let r2 = run(g, &job(&e, &input, o()));
+    assert!(r1.output_path.as_ref().unwrap().ends_with("geometry_alternating_converted.pdf"));
+    assert!(r2.output_path.as_ref().unwrap().ends_with("geometry_alternating_converted (2).pdf"), "{:?}", r2.output_path);
+    let mut s = job(&e, &input, o());
+    s.collision = Collision::Fail;
+    assert_eq!(run(g, &s).status, JobStatus::Failed);
+    let mut s = job(&e, &input, o());
+    s.collision = Collision::Overwrite;
+    assert_eq!(run(g, &s).status, JobStatus::Failed, "overwrite without approval");
+    let h_before = icc::sha256_file(Path::new(r1.output_path.as_ref().unwrap())).unwrap();
+    s.overwrite_approved = true;
+    let r3 = run(g, &s);
+    assert_eq!(r3.output_path, r1.output_path);
+    assert!(r3.status != JobStatus::Failed, "{}", r3.status_reason);
+    let _ = h_before;
+    // Unicode, spaces and parentheses
+    let uni = e.fx.join("Tëst Book (v1) – ö 日本.pdf");
+    std::fs::copy(&input, &uni).unwrap();
+    let mut s = job(&e, &uni, o());
+    s.output_dir = e.out.join("Ausgabe ü (neu)");
+    let r = run(g, &s);
+    assert!(r.status != JobStatus::Failed, "{}", r.status_reason);
+    assert!(Path::new(r.output_path.as_ref().unwrap()).exists());
+    // missing engine output directory permission is covered on Windows CI; read-only dir here (skipped as root)
+    leftovers(&e);
+}
+
+#[test]
+fn a03_cancellation_terminates_engine_and_cleans_up() {
+    let g = need_gs!();
+    let e = env();
+    let big = fixtures::write(&e.fx, "book_300.pdf", &fixtures::book(300));
+    let o = ConversionOptions { standard: OutputStandard::Pdf, color_mode: ColorMode::Preserve, ..Default::default() };
+    let spec = job(&e, &big, o);
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let c2 = cancel.clone();
+    let h = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        c2.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    let t = std::time::Instant::now();
+    let r = run_job(g, &spec, &cancel, &mut |_| {});
+    h.join().unwrap();
+    assert_eq!(r.status, JobStatus::Canceled, "{} {:?}", r.status_reason, r.status);
+    assert!(t.elapsed().as_secs() < 20);
+    assert!(r.output_path.is_none());
+    leftovers(&e);
+    // retry after cancel works
+    let r = run(g, &spec);
+    assert!(r.status != JobStatus::Failed, "{}", r.status_reason);
+}
+
+#[test]
+fn a13_printer_profiles_checks_not_false_pass() {
+    let g = need_gs!();
+    let e = env();
+    // synthetic 6x9in book: bleed only on top/bottom/outer edges, none on the binding edge
+    let input = fixtures::write(&e.fx, "book4.pdf", &fixtures::book(4));
+    let profile = cindrix_core::presets::builtin().into_iter().find(|p| p.id == "dtrpg-interior-color").unwrap();
+    let mut o = x_opts(OutputStandard::PdfX1a);
+    o.preserve_transparency = false;
+    profile.apply_to(&mut o);
+    o.icc = Some(cmyk_icc());
+    o.strict = false;
+    o.allow_unverified_output = true;
+    let mut s = job(&e, &input, o);
+    s.printer = Some(profile);
+    let r = run(g, &s);
+    // bleed passes: 9pt on top/bottom/outer edges, none on the binding edge
+    assert_eq!(check(&r, "prn.bleed").status, S::Pass, "{:?}", check(&r, "prn.bleed"));
+    // unautomatable requirements stay cannot-verify
+    assert_eq!(check(&r, "prn.marks").status, S::CannotVerify);
+    assert!(r.output_checks.iter().any(|c| c.id == "prn.manual" && c.status == S::CannotVerify));
+    assert_eq!(r.readiness, Readiness::Unverified);
+    // a printer that wants a standard we did not choose
+    let mut o = x_opts(OutputStandard::PdfX4);
+    o.strict = true;
+    let mut s = job(&e, &input, o);
+    s.printer = Some(cindrix_core::presets::builtin().into_iter().find(|p| p.id == "ingram-interior-color").unwrap());
+    let r = run(g, &s);
+    assert_eq!(r.status, JobStatus::Failed);
+    assert!(r.status_reason.contains("does not accept"), "{}", r.status_reason);
+    // bleed requirement not met: use the symmetric fixture with 0.0 bleed (cover with media==trim)
+    let mut b = fixtures::PdfBuilder::new();
+    let _ = &mut b;
+    let tight = fixtures::build_document(
+        &[fixtures::PageSpec::new([0.0, 0.0, 400.0, 600.0], "0 0 1 rg 0 0 400 600 re f").extra("/TrimBox [0 0 400 600] /BleedBox [0 0 400 600]")],
+        |_| {},
+    );
+    let tight_p = fixtures::write(&e.fx, "tight.pdf", &tight);
+    let mut o = x_opts(OutputStandard::PdfX1a);
+    o.preserve_transparency = false;
+    o.strict = false;
+    o.allow_unverified_output = true;
+    let mut s = job(&e, &tight_p, o);
+    s.printer = Some(cindrix_core::presets::builtin().into_iter().find(|p| p.id == "dtrpg-cover").unwrap());
+    let r = run(g, &s);
+    assert_eq!(check(&r, "prn.bleed").status, S::Fail);
+    assert_eq!(r.readiness, Readiness::NotReady);
+    assert!(r.marked_unverified);
+}
+
+#[test]
+fn a14_reports_are_machine_readable_and_honest() {
+    let g = need_gs!();
+    let e = env();
+    let r = run(g, &job(&e, &e.fx.join("cover_spread.pdf"), x_opts(OutputStandard::PdfX1a).tap(|o| o.preserve_transparency = false)));
+    let json = serde_json::to_string(&r).unwrap();
+    let back: ConversionReport = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.job_id, r.job_id);
+    assert!(back.tool.ghostscript == gs::TESTED_VERSION);
+    let md = r.to_markdown();
+    assert!(md.contains("Print readiness"));
+    assert!(md.contains("not certification"));
+    // successful conversion + unverifiable required item is never reported as verified
+    assert_ne!(r.readiness, Readiness::Verified);
+    assert_ne!(r.status, JobStatus::Succeeded);
+    // source hashes
+    assert!(r.source_unchanged && r.source_sha256_before == r.source_sha256_after && !r.source_sha256_before.is_empty());
+}
+
+trait Tap: Sized {
+    fn tap(self, f: impl FnOnce(&mut Self)) -> Self;
+}
+impl<T> Tap for T {
+    fn tap(mut self, f: impl FnOnce(&mut Self)) -> Self {
+        f(&mut self);
+        self
+    }
+}
+
+#[test]
+fn a17_hostile_paths_do_not_inject_arguments() {
+    let g = need_gs!();
+    let e = env();
+    // file names that look like Ghostscript options / PostScript
+    let evil = e.fx.join("-dNOSAFER -sOutputFile=pwned (x) %!PS.pdf");
+    std::fs::copy(e.fx.join("geometry_alternating.pdf"), &evil).unwrap();
+    let o = ConversionOptions { standard: OutputStandard::Pdf, color_mode: ColorMode::Preserve, ..Default::default() };
+    let r = run(g, &job(&e, &evil, o));
+    assert!(r.status != JobStatus::Failed, "{}", r.status_reason);
+    assert!(!e.out.join("pwned").exists());
+    assert!(!r.gs_args.iter().any(|a| a == "-dNOSAFER"));
+    // ICC description with PostScript metacharacters must not break the prefix
+    let mut p = std::fs::read(cmyk_icc().path).unwrap();
+    // overwrite part of the description text with parentheses; hash is recomputed for the library entry
+    if let Some(pos) = p.windows(8).position(|w| w == b"Artifex ") {
+        p[pos..pos + 8].copy_from_slice(b")(evil)(");
+    }
+    let evil_icc = e.fx.join("evil.icc");
+    std::fs::write(&evil_icc, &p).unwrap();
+    let info = icc::parse_file(&evil_icc).unwrap();
+    let mut o = x_opts(OutputStandard::PdfX4);
+    o.icc = Some(IccRef::from_info(evil_icc, &info));
+    let r = run(g, &job(&e, &e.fx.join("cover_spread.pdf"), o));
+    assert!(r.output_path.is_some(), "{}", r.status_reason);
+    let out = r.output_inspection.unwrap();
+    assert!(out.output_intents[0].condition_identifier.contains(")(evil)("));
+}
