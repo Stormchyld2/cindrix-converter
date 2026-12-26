@@ -1,0 +1,65 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import type * as T from "./types";
+
+export const api = {
+  appInfo: () => invoke<T.AppInfo>("app_info"),
+  engineStatus: () => invoke<T.EngineStatus>("engine_status"),
+  licenseText: () => invoke<string>("license_text"),
+  getSettings: () => invoke<T.SettingsBundle>("get_settings"),
+  saveSettings: (settings: T.Settings) => invoke<void>("save_settings", { settings }),
+  validate: (options: T.Options) => invoke<T.Conflict[]>("validate_options", { options }),
+  presets: () => invoke<T.PrinterProfile[]>("list_presets"),
+  savePreset: (profile: T.PrinterProfile) => invoke<void>("save_preset", { profile }),
+  deletePreset: (id: string) => invoke<void>("delete_preset", { id }),
+  exportPreset: (id: string, path: string) => invoke<void>("export_preset", { id, path }),
+  importPreset: (path: string) => invoke<T.PrinterProfile>("import_preset", { path }),
+  iccList: () => invoke<T.IccRef[]>("icc_list"),
+  iccImport: (path: string) => invoke<T.IccRef>("icc_import", { path }),
+  iccRemove: (sha256: string) => invoke<void>("icc_remove", { sha256 }),
+  iccInspect: (path: string) => invoke<T.IccInfo>("icc_inspect", { path }),
+  iccScanSystem: () => invoke<T.SystemProfile[]>("icc_scan_system"),
+  inspectInputs: (paths: string[]) => invoke<T.FileInfo[]>("inspect_inputs", { paths }),
+  addFolder: (path: string, recursive: boolean) => invoke<T.FileInfo[]>("add_folder", { path, recursive }),
+  preflight: (path: string, options: T.Options, printerId: string | null, mode: "source" | "file", withInk: boolean) =>
+    invoke<T.PreflightResult>("preflight", { path, options, printerId, mode, withInk }),
+  pageGeometry: (path: string) => invoke<T.Inspection>("page_geometry", { path }),
+  preview: (path: string, page: number, dpi: number) => invoke<string>("render_preview", { path, page, dpi }),
+  startBatch: (req: unknown) => invoke<void>("start_batch", { req }),
+  cancelItem: (itemId: string) => invoke<void>("cancel_item", { itemId }),
+  cancelAll: () => invoke<void>("cancel_all"),
+  history: () => invoke<T.HistoryEntry[]>("history_list"),
+  clearHistory: () => invoke<void>("history_clear"),
+  report: (jobId: string) => invoke<T.Report>("get_report", { jobId }),
+  exportReport: (jobId: string, format: "json" | "md", path: string) => invoke<void>("export_report", { jobId, format, path }),
+  openPath: (path: string, reveal: boolean) => invoke<void>("open_path", { path, reveal }),
+  saveText: (path: string, contents: string) => invoke<void>("save_text", { path, contents }),
+  selftestResult: (path: string, contents: string) => invoke<void>("write_selftest_result", { path, contents }),
+  exit: () => invoke<void>("exit_app"),
+};
+
+export function onProgress(cb: (e: T.ProgressEvent) => void): Promise<UnlistenFn> {
+  return listen<T.ProgressEvent>("job-progress", (e) => cb(e.payload));
+}
+export function onDone(cb: (e: T.JobDone) => void): Promise<UnlistenFn> {
+  return listen<T.JobDone>("job-done", (e) => cb(e.payload));
+}
+
+export async function pickPdfs(): Promise<string[]> {
+  const r = await open({ multiple: true, filters: [{ name: "PDF", extensions: ["pdf"] }] });
+  return Array.isArray(r) ? r : r ? [r] : [];
+}
+export async function pickFolder(): Promise<string | null> {
+  const r = await open({ directory: true, multiple: false });
+  return typeof r === "string" ? r : null;
+}
+export async function pickFile(name: string, extensions: string[]): Promise<string | null> {
+  const r = await open({ multiple: false, filters: [{ name, extensions }] });
+  return typeof r === "string" ? r : null;
+}
+export async function saveAs(name: string, ext: string): Promise<string | null> {
+  return await save({ defaultPath: name, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
+}
+
+export const applyPreset = (options: T.Options, id: string) => invoke<T.Options>("apply_preset", { options, id });

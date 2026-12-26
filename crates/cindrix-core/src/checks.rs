@@ -726,3 +726,41 @@ pub fn blocking(checks: &[CheckResult], strict: bool) -> Vec<&CheckResult> {
         .filter(|c| c.status == S::Fail && !c.id.starts_with("prn.manual") || strict && c.required && c.status == S::CannotVerify && !c.id.starts_with("prn."))
         .collect()
 }
+
+/// Preflight of a single file against the selected standard and printer profile
+/// (no source to compare with): comparisons against a source are omitted.
+pub fn standalone_checks(
+    insp: &PdfInspection,
+    o: &ConversionOptions,
+    printer: Option<&PrinterProfile>,
+    ink: Option<&InkReport>,
+    src_icc_sha: Option<&str>,
+) -> Vec<CheckResult> {
+    let run = RunOutcome::default();
+    let mut v = output_checks(&OutputCtx {
+        opts: o,
+        printer,
+        src: insp,
+        out: insp,
+        geometry: &[],
+        geometry_notes: &[],
+        compare: None,
+        ink,
+        run: &run,
+        validator: None,
+        src_icc_sha,
+        substitutions: &[],
+    });
+    const DROP: &[&str] = &["out.pages", "out.geometry", "out.visual", "out.subst", "out.flatten_scope", "out.source_intact", "out.engine", "out.spot"];
+    v.retain(|c| !DROP.contains(&c.id.as_str()));
+    // without a selected profile we cannot compare the embedded profile bytes
+    if src_icc_sha.is_none() {
+        for c in v.iter_mut().filter(|c| c.id == "out.intent") {
+            if c.status == S::Fail && c.reason.contains("differ") {
+                c.status = S::Warning;
+                c.reason = "output intent present; no reference profile selected to compare its bytes with".into();
+            }
+        }
+    }
+    v
+}

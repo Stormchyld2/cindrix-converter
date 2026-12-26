@@ -1,0 +1,332 @@
+import { api, applyPreset, onDone, onProgress } from "./api";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import type * as T from "./types";
+import { baseName } from "./format";
+
+export type Screen = "convert" | "preflight" | "profiles" | "icc" | "settings" | "history";
+export type ItemState = "queued" | "inspecting" | "converting" | "validating" | "analyzing" | "publishing" | "succeeded" | "warning" | "failed" | "canceled";
+
+export interface QueueItem {
+  id: string;
+  path: string;
+  name: string;
+  size: number;
+  pages: number | null;
+  error: string | null;
+  checked: boolean;
+  state: ItemState;
+  page: number;
+  total: number;
+  message: string;
+  jobId?: string;
+  outputPath?: string | null;
+  readiness?: T.Readiness;
+  counts?: { pass: number; fail: number; warn: number; unknown: number };
+  printerId?: string | null;
+  preflight?: T.PreflightResult;
+}
+
+export interface Toast {
+  id: number;
+  kind: "info" | "warn" | "error";
+  text: string;
+}
+
+const emptyOptions = (): T.Options => ({} as T.Options);
+
+export const app = $state({
+  ready: false,
+  screen: "convert" as Screen,
+  info: null as T.AppInfo | null,
+  engine: null as T.EngineStatus | null,
+  settings: null as T.Settings | null,
+  presets: [] as T.PrinterProfile[],
+  icc: [] as T.IccRef[],
+  queue: [] as QueueItem[],
+  selectedId: null as string | null,
+  running: false,
+  conflicts: [] as T.Conflict[],
+  toasts: [] as Toast[],
+  reportJobId: null as string | null,
+  preflightTarget: null as { path: string; mode: "source" | "file" } | null,
+  startupWarnings: [] as string[],
+  dragOver: false,
+});
+
+let nextId = 1;
+let toastId = 1;
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+
+export function toast(kind: Toast["kind"], text: string, ttl = 7000) {
+  const id = toastId++;
+  app.toasts.push({ id, kind, text });
+  if (ttl > 0) setTimeout(() => dismissToast(id), ttl);
+}
+export function dismissToast(id: number) {
+  const i = app.toasts.findIndex((t) => t.id === id);
+  if (i >= 0) app.toasts.splice(i, 1);
+}
+export const errText = (e: unknown) => (typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e));
+
+export function selected(): QueueItem | undefined {
+  return app.queue.find((q) => q.id === app.selectedId);
+}
+export function opts(): T.Options {
+  return app.settings?.options ?? emptyOptions();
+}
+
+export async function refreshEngine() {
+  app.engine = await api.engineStatus();
+}
+export async function refreshIcc() {
+  app.icc = await api.iccList();
+}
+export async function refreshPresets() {
+  app.presets = await api.presets();
+}
+
+export function scheduleSave() {
+  if (!app.settings) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    try {
+      await api.saveSettings($state.snapshot(app.settings) as T.Settings);
+    } catch (e) {
+      toast("error", `Could not save settings: ${errText(e)}`);
+    }
+    revalidate();
+  }, 400);
+}
+
+let valTimer: ReturnType<typeof setTimeout> | undefined;
+export function revalidate() {
+  clearTimeout(valTimer);
+  valTimer = setTimeout(async () => {
+    if (!app.settings) return;
+    try {
+      app.conflicts = await api.validate($state.snapshot(app.settings.options) as T.Options);
+    } catch (e) {
+      app.conflicts = [{ field: "options", message: errText(e) }];
+    }
+  }, 120);
+}
+
+/** Pick a profile from the library whose component count matches the colour mode. */
+function matchIcc(mode: T.ColorMode): T.IccRef | null {
+  const n = mode === "cmyk" ? 4 : mode === "rgb" ? 3 : mode === "gray" ? 1 : 0;
+  if (!n) return null;
+  const pref = app.icc.find((p) => p.sha256 === app.settings?.iccDefaultId && p.components === n);
+  return pref ?? app.icc.find((p) => p.components === n) ?? null;
+}
+
+export function setStandard(s: T.Standard) {
+  const o = app.settings!.options;
+  o.standard = s;
+  const xa = s === "pdfX1a" || s === "pdfX3";
+  const x = xa || s === "pdfX4";
+  const a = s === "pdfA1b" || s === "pdfA2b" || s === "pdfA3b";
+  if (s === "pdfX1a" || s === "pdfX3" || s === "pdfA1b") o.preserveTransparency = false;
+  if (x && o.colorMode === "preserve") setColorMode("cmyk");
+  if (xa && o.colorMode === "rgb") setColorMode("cmyk");
+  if (a && o.colorMode === "preserve") setColorMode("rgb");
+  if (x || a) o.embedAllFonts = true;
+  if ((x || a) && !o.icc) o.icc = matchIcc(o.colorMode);
+  if (o.icc && !iccMatchesMode(o)) o.icc = matchIcc(o.colorMode);
+  scheduleSave();
+}
+function iccMatchesMode(o: T.Options): boolean {
+  const n = o.colorMode === "cmyk" ? 4 : o.colorMode === "rgb" ? 3 : o.colorMode === "gray" ? 1 : 0;
+  return n === 0 || o.icc?.components === n;
+}
+export function setColorMode(m: T.ColorMode) {
+  const o = app.settings!.options;
+  o.colorMode = m;
+  if (!o.icc || !iccMatchesMode(o)) o.icc = matchIcc(m);
+  scheduleSave();
+}
+export async function setPrinter(id: string) {
+  const s = app.settings!;
+  s.printerId = id;
+  try {
+    const o = await applyPreset($state.snapshot(s.options) as T.Options, id);
+    o.icc = s.options.icc && ((o.colorMode === "cmyk" && s.options.icc.components === 4) || (o.colorMode === "gray" && s.options.icc.components === 1) || (o.colorMode === "rgb" && s.options.icc.components === 3)) ? s.options.icc : matchIcc(o.colorMode);
+    s.options = o;
+  } catch (e) {
+    toast("error", errText(e));
+  }
+  scheduleSave();
+}
+export function printer(id: string | null | undefined) {
+  return app.presets.find((p) => p.id === id);
+}
+
+export async function loadAll() {
+  app.info = await api.appInfo();
+  const b = await api.getSettings();
+  app.settings = b.settings;
+  app.startupWarnings = [...b.startupWarnings, ...(b.warning ? [b.warning] : [])];
+  for (const w of app.startupWarnings) toast("warn", w, 0);
+  await Promise.all([refreshEngine(), refreshIcc(), refreshPresets()]);
+  if (app.settings && !app.settings.options.icc) {
+    const o = app.settings.options;
+    if (o.colorMode !== "preserve") o.icc = matchIcc(o.colorMode);
+  }
+  revalidate();
+  await onProgress((e) => {
+    const it = app.queue.find((q) => q.id === e.itemId);
+    if (!it) return;
+    it.jobId = e.jobId;
+    it.state = (["inspecting", "converting", "validating", "analyzing", "publishing"].includes(e.phase) ? e.phase : it.state) as ItemState;
+    it.page = e.page;
+    it.total = e.total;
+    it.message = e.message;
+  });
+  await onDone((e) => {
+    const it = app.queue.find((q) => q.id === e.itemId);
+    if (it) {
+      it.jobId = e.jobId;
+      it.state = e.status === "failed" ? "failed" : e.status === "canceled" ? "canceled" : e.status === "succeeded" ? "succeeded" : "warning";
+      it.message = e.message;
+      it.outputPath = e.outputPath;
+      it.readiness = e.readiness;
+      it.counts = { pass: e.pass, fail: e.fail, warn: e.warn, unknown: e.unknown };
+      it.page = it.total;
+    }
+    if (!app.queue.some((q) => isBusy(q))) app.running = false;
+  });
+  try {
+    await getCurrentWebview().onDragDropEvent((ev) => {
+      const p = ev.payload as { type: string; paths?: string[] };
+      app.dragOver = p.type === "over" || p.type === "enter";
+      if (p.type === "drop" && p.paths?.length) {
+        app.screen = "convert";
+        addPaths(p.paths);
+      }
+      if (p.type === "leave" || p.type === "drop") app.dragOver = false;
+    });
+  } catch {
+    /* running in a plain browser (development): no native drag and drop */
+  }
+  app.ready = true;
+}
+
+export const isBusy = (q: QueueItem) => ["inspecting", "converting", "validating", "analyzing", "publishing"].includes(q.state);
+
+export async function addPaths(paths: string[]) {
+  try {
+    const infos = await api.inspectInputs(paths);
+    ingest(infos);
+  } catch (e) {
+    toast("error", errText(e));
+  }
+}
+export function ingest(infos: T.FileInfo[]) {
+  let dup = 0;
+  let bad = 0;
+  for (const f of infos) {
+    if (app.queue.some((q) => q.path === f.path)) {
+      dup++;
+      continue;
+    }
+    if (f.error) bad++;
+    app.queue.push({
+      id: `q${nextId++}`,
+      path: f.path,
+      name: f.name,
+      size: f.size,
+      pages: f.pages,
+      error: f.error,
+      checked: !f.error,
+      state: f.error ? "failed" : "queued",
+      page: 0,
+      total: f.pages ?? 0,
+      message: f.error ?? "",
+    });
+  }
+  if (!app.selectedId && app.queue.length) app.selectedId = app.queue.find((q) => !q.error)?.id ?? app.queue[0].id;
+  if (dup) toast("info", `${dup} file(s) were already in the queue.`);
+  if (bad) toast("warn", `${bad} file(s) could not be added (not a readable, unprotected PDF). See the queue for details.`);
+}
+
+export function removeItem(id: string) {
+  const i = app.queue.findIndex((q) => q.id === id);
+  if (i < 0 || isBusy(app.queue[i])) return;
+  app.queue.splice(i, 1);
+  if (app.selectedId === id) app.selectedId = app.queue[Math.min(i, app.queue.length - 1)]?.id ?? null;
+}
+export function moveItem(id: string, d: number) {
+  const i = app.queue.findIndex((q) => q.id === id);
+  const j = i + d;
+  if (i < 0 || j < 0 || j >= app.queue.length) return;
+  const [x] = app.queue.splice(i, 1);
+  app.queue.splice(j, 0, x);
+}
+export function clearAll() {
+  app.queue = app.queue.filter((q) => isBusy(q));
+  app.selectedId = app.queue[0]?.id ?? null;
+}
+export function clearCompleted() {
+  app.queue = app.queue.filter((q) => !["succeeded", "warning"].includes(q.state));
+  if (!app.queue.some((q) => q.id === app.selectedId)) app.selectedId = app.queue[0]?.id ?? null;
+}
+
+export function pendingItems(): QueueItem[] {
+  return app.queue.filter((q) => q.checked && !q.error && ["queued", "failed", "canceled"].includes(q.state));
+}
+
+export async function startConvert(overwriteApproved = false, only?: QueueItem[]) {
+  const s = app.settings!;
+  const items = only ?? pendingItems();
+  if (!items.length) {
+    toast("info", "Nothing to convert: add PDFs and tick them in the queue.");
+    return;
+  }
+  if (!s.outputDir.trim()) {
+    toast("warn", "Choose an output folder first.");
+    return;
+  }
+  if (app.conflicts.length) {
+    toast("error", "Fix the incompatible settings first: " + app.conflicts.map((c) => c.message).join(" "), 10000);
+    return;
+  }
+  for (const it of items) {
+    it.state = "queued";
+    it.message = "Waiting";
+    it.page = 0;
+    it.counts = undefined;
+    it.outputPath = undefined;
+  }
+  app.running = true;
+  try {
+    await api.startBatch({
+      items: items.map((q) => ({ id: q.id, path: q.path, printerId: q.printerId ?? s.printerId })),
+      options: $state.snapshot(s.options),
+      outputDir: s.outputDir,
+      naming: s.naming,
+      suffix: s.suffix,
+      collision: s.collision,
+      overwriteApproved,
+      concurrency: s.concurrency,
+    });
+  } catch (e) {
+    app.running = false;
+    toast("error", errText(e), 12000);
+    for (const it of items) it.state = "queued";
+  }
+}
+
+export async function cancelAll() {
+  await api.cancelAll();
+}
+export async function retry(it: QueueItem) {
+  if (app.running) return;
+  await startConvert(false, [it]);
+}
+
+export async function runItemPreflight(it: QueueItem, withInk = false) {
+  try {
+    it.preflight = await api.preflight(it.path, $state.snapshot(app.settings!.options) as T.Options, it.printerId ?? app.settings!.printerId, "source", withInk);
+  } catch (e) {
+    toast("error", `Preflight failed: ${errText(e)}`);
+  }
+}

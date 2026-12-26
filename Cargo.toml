@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/cindrix-core"]
+members = ["crates/cindrix-core", "src-tauri"]
 
 [profile.release]
 lto = "thin"

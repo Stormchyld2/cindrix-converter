@@ -179,6 +179,41 @@ impl Store {
     }
 }
 
+
+impl Store {
+    /// Copy a profile into the local library (the user's original stays where it is).
+    /// Rejects anything that is not a valid ICC profile.
+    pub fn import_icc(&self, src: &Path) -> Result<crate::options::IccRef> {
+        let info = crate::icc::parse_file(src)?;
+        let name: String = src
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "profile".into())
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let dst = self.path("icc").join(format!("{}-{}.icc", &info.sha256[..12], name));
+        if !dst.exists() {
+            std::fs::copy(src, &dst).map_err(|e| format!("cannot copy profile: {e}"))?;
+        }
+        let mut lib: IccLibrary = self.load("icc.json", 1).value;
+        let r = crate::options::IccRef::from_info(dst, &info);
+        lib.profiles.retain(|p| p.sha256 != r.sha256);
+        lib.profiles.push(r.clone());
+        self.save("icc.json", 1, &lib)?;
+        Ok(r)
+    }
+
+    pub fn remove_icc(&self, sha256: &str) -> Result<()> {
+        let mut lib: IccLibrary = self.load("icc.json", 1).value;
+        if let Some(p) = lib.profiles.iter().find(|p| p.sha256 == sha256) {
+            let _ = std::fs::remove_file(&p.path);
+        }
+        lib.profiles.retain(|p| p.sha256 != sha256);
+        self.save("icc.json", 1, &lib)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

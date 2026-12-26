@@ -1,0 +1,815 @@
+//! Tauri command boundary. The frontend has no shell, filesystem or network
+//! authority: everything goes through these typed commands, and conversion
+//! limits/strictness are enforced by cindrix-core, not by the UI.
+
+use base64::Engine as _;
+use cindrix_core::analysis;
+use cindrix_core::checks;
+use cindrix_core::convert::{self, Collision, JobSpec, Naming};
+use cindrix_core::gs::{self, GsEngine};
+use cindrix_core::icc::{self, IccInfo};
+use cindrix_core::inspect::{self, PdfInspection};
+use cindrix_core::options::{ConversionOptions, IccRef};
+use cindrix_core::presets::{self, PrinterProfile};
+use cindrix_core::report::{ConversionReport, JobStatus, Readiness};
+use cindrix_core::storage::*;
+use cindrix_core::types::CheckResult;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+pub struct AppState {
+    app_dir: PathBuf,
+    store: Store,
+    data_warnings: Mutex<Vec<String>>,
+    jobs: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    batch_cancel: Mutex<Arc<AtomicBool>>,
+    inspect_cache: Mutex<HashMap<String, Arc<PdfInspection>>>,
+}
+
+fn s<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+fn pick_data_dir(app_dir: &Path) -> PathBuf {
+    // Portable by default: data lives next to the executable if that folder is writable.
+    let portable = app_dir.join("CindrixData");
+    if std::fs::create_dir_all(&portable).is_ok() {
+        let probe = portable.join(".write-test");
+        if std::fs::write(&probe, b"x").is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            return portable;
+        }
+    }
+    let base = std::env::var_os("APPDATA")
+        .or_else(|| std::env::var_os("XDG_DATA_HOME"))
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("CindrixConverter")
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppInfo {
+    version: String,
+    app_dir: String,
+    data_dir: String,
+    platform: String,
+    webview: String,
+    tested_gs: String,
+    selftest: Option<String>,
+}
+
+#[tauri::command]
+fn app_info(app: AppHandle, st: State<AppState>) -> AppInfo {
+    AppInfo {
+        version: env!("CARGO_PKG_VERSION").into(),
+        app_dir: st.app_dir.display().to_string(),
+        data_dir: st.store.dir.display().to_string(),
+        platform: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        webview: tauri::webview_version().unwrap_or_else(|_| "unknown".into()),
+        tested_gs: gs::TESTED_VERSION.into(),
+        selftest: std::env::var("CINDRIX_SELFTEST").ok().filter(|_| {
+            let _ = &app;
+            true
+        }),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EngineStatus {
+    ok: bool,
+    engine: Option<GsEngine>,
+    error: Option<String>,
+    license_text_available: bool,
+}
+
+fn locate_engine(st: &AppState) -> Result<GsEngine, String> {
+    let settings: AppSettings = st.store.load("settings.json", SETTINGS_SCHEMA).value;
+    let custom = (!settings.gs_custom_path.trim().is_empty()).then(|| PathBuf::from(settings.gs_custom_path.trim()));
+    gs::locate(&st.app_dir, custom.as_deref())
+}
+
+#[tauri::command]
+async fn engine_status(st: State<'_, AppState>) -> Result<EngineStatus, String> {
+    let r = locate_engine(&st);
+    Ok(match r {
+        Ok(e) => {
+            let err = e.require_ready().err();
+            let lic = e.license_file.is_some();
+            EngineStatus { ok: err.is_none(), engine: Some(e), error: err, license_text_available: lic }
+        }
+        Err(e) => EngineStatus { ok: false, engine: None, error: Some(e), license_text_available: false },
+    })
+}
+
+#[tauri::command]
+fn license_text(st: State<AppState>) -> Result<String, String> {
+    let e = locate_engine(&st)?;
+    let p = e.license_file.ok_or("The Ghostscript license file (doc/COPYING) was not found in the bundle.")?;
+    std::fs::read_to_string(p).map_err(s)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsBundle {
+    settings: AppSettings,
+    warning: Option<String>,
+    startup_warnings: Vec<String>,
+}
+
+#[tauri::command]
+fn get_settings(st: State<AppState>) -> SettingsBundle {
+    let l = st.store.load::<AppSettings>("settings.json", SETTINGS_SCHEMA);
+    SettingsBundle { settings: l.value, warning: l.warning, startup_warnings: st.data_warnings.lock().unwrap().clone() }
+}
+
+#[tauri::command]
+fn save_settings(st: State<AppState>, settings: AppSettings) -> Result<(), String> {
+    st.store.save("settings.json", SETTINGS_SCHEMA, &settings)
+}
+
+#[tauri::command]
+fn list_presets(st: State<AppState>) -> Vec<PrinterProfile> {
+    let mut v = presets::builtin();
+    let user: UserPresets = st.store.load("presets.json", presets::PRESET_SCHEMA).value;
+    v.extend(user.profiles);
+    v
+}
+
+#[tauri::command]
+fn save_preset(st: State<AppState>, mut profile: PrinterProfile) -> Result<(), String> {
+    if presets::builtin().iter().any(|p| p.id == profile.id) {
+        return Err("Built-in profiles are read-only. Duplicate the profile to edit it.".into());
+    }
+    profile.builtin = false;
+    if profile.name.trim().is_empty() {
+        return Err("A profile needs a name.".into());
+    }
+    let mut u: UserPresets = st.store.load("presets.json", presets::PRESET_SCHEMA).value;
+    u.profiles.retain(|p| p.id != profile.id);
+    u.profiles.push(profile);
+    st.store.save("presets.json", presets::PRESET_SCHEMA, &u)
+}
+
+#[tauri::command]
+fn delete_preset(st: State<AppState>, id: String) -> Result<(), String> {
+    let mut u: UserPresets = st.store.load("presets.json", presets::PRESET_SCHEMA).value;
+    let before = u.profiles.len();
+    u.profiles.retain(|p| p.id != id);
+    if u.profiles.len() == before {
+        return Err("Only user-defined profiles can be deleted.".into());
+    }
+    st.store.save("presets.json", presets::PRESET_SCHEMA, &u)
+}
+
+#[tauri::command]
+fn export_preset(st: State<AppState>, id: String, path: String) -> Result<(), String> {
+    let p = list_presets(st).into_iter().find(|p| p.id == id).ok_or("Unknown profile")?;
+    std::fs::write(path, serde_json::to_vec_pretty(&p).map_err(s)?).map_err(s)
+}
+
+#[tauri::command]
+fn import_preset(st: State<AppState>, path: String) -> Result<PrinterProfile, String> {
+    let b = std::fs::read(&path).map_err(s)?;
+    if b.len() > 1 << 20 {
+        return Err("Profile file is too large.".into());
+    }
+    let mut p: PrinterProfile = serde_json::from_slice(&b).map_err(|e| format!("Not a valid profile file: {e}"))?;
+    p.builtin = false;
+    p.id = format!("user-{}", convert::new_job_id());
+    save_preset(st, p.clone())?;
+    Ok(p)
+}
+
+// ---- ICC library -------------------------------------------------------
+
+#[tauri::command]
+fn icc_list(st: State<AppState>) -> Vec<IccRef> {
+    st.store.load::<IccLibrary>("icc.json", 1).value.profiles
+}
+
+#[tauri::command]
+fn icc_import(st: State<AppState>, path: String) -> Result<IccRef, String> {
+    st.store.import_icc(Path::new(&path))
+}
+
+#[tauri::command]
+fn icc_remove(st: State<AppState>, sha256: String) -> Result<(), String> {
+    st.store.remove_icc(&sha256)
+}
+
+#[tauri::command]
+fn icc_inspect(path: String) -> Result<IccInfo, String> {
+    icc::parse_file(Path::new(&path))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SystemProfile {
+    path: String,
+    info: Option<IccInfo>,
+    error: Option<String>,
+}
+
+/// Lists profiles in the Windows colour folder (read-only; nothing is copied until imported).
+#[tauri::command]
+async fn icc_scan_system() -> Vec<SystemProfile> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut dirs: Vec<PathBuf> = vec![];
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            dirs.push(PathBuf::from(root).join("System32").join("spool").join("drivers").join("color"));
+        }
+        #[cfg(target_os = "macos")]
+        dirs.push(PathBuf::from("/Library/ColorSync/Profiles"));
+        #[cfg(target_os = "linux")]
+        dirs.push(PathBuf::from("/usr/share/color/icc"));
+        let mut out = vec![];
+        for d in dirs {
+            if let Ok(rd) = std::fs::read_dir(d) {
+                for f in rd.flatten().take(500) {
+                    let p = f.path();
+                    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                    if ext == "icc" || ext == "icm" {
+                        match icc::parse_file(&p) {
+                            Ok(i) => out.push(SystemProfile { path: p.display().to_string(), info: Some(i), error: None }),
+                            Err(e) => out.push(SystemProfile { path: p.display().to_string(), info: None, error: Some(e) }),
+                        }
+                    }
+                }
+            }
+        }
+        out
+    })
+    .await
+    .unwrap_or_default()
+}
+
+// ---- queue helpers -----------------------------------------------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FileInfo {
+    path: String,
+    name: String,
+    size: u64,
+    pages: Option<u32>,
+    error: Option<String>,
+}
+
+fn quick_info(path: &str) -> FileInfo {
+    let p = Path::new(path);
+    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    let is_pdf_ext = p.extension().map(|e| e.eq_ignore_ascii_case("pdf")).unwrap_or(false);
+    if !p.is_file() {
+        return FileInfo { path: path.into(), name, size, pages: None, error: Some("File not found or not a file.".into()) };
+    }
+    if !is_pdf_ext {
+        return FileInfo { path: path.into(), name, size, pages: None, error: Some("Not a PDF file (extension).".into()) };
+    }
+    match inspect::inspect_pdf(p) {
+        Ok(i) => FileInfo { path: path.into(), name, size, pages: Some(i.page_count), error: None },
+        Err(e) => FileInfo { path: path.into(), name, size, pages: None, error: Some(e) },
+    }
+}
+
+#[tauri::command]
+async fn inspect_inputs(paths: Vec<String>) -> Result<Vec<FileInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut out = vec![];
+        for p in paths {
+            let pb = PathBuf::from(&p);
+            if pb.is_dir() {
+                for f in list_pdfs(&pb, false) {
+                    out.push(quick_info(&f));
+                }
+            } else {
+                out.push(quick_info(&p));
+            }
+        }
+        out
+    })
+    .await
+    .map_err(s)
+}
+
+fn list_pdfs(dir: &Path, recursive: bool) -> Vec<String> {
+    let mut out = vec![];
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        let mut items: Vec<_> = rd.flatten().collect();
+        items.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase());
+        for e in items {
+            let p = e.path();
+            if p.is_dir() && recursive {
+                out.extend(list_pdfs(&p, true));
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf")) && p.is_file() {
+                out.push(p.display().to_string());
+            }
+        }
+    }
+    out
+}
+
+#[tauri::command]
+async fn add_folder(path: String, recursive: bool) -> Result<Vec<FileInfo>, String> {
+    tauri::async_runtime::spawn_blocking(move || list_pdfs(Path::new(&path), recursive).iter().map(|p| quick_info(p)).collect())
+        .await
+        .map_err(s)
+}
+
+// ---- preflight / preview ----------------------------------------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreflightResult {
+    inspection: PdfInspection,
+    checks: Vec<CheckResult>,
+    ink: Option<analysis::InkReport>,
+    readiness: Readiness,
+}
+
+fn find_printer(st: &AppState, id: &str) -> Option<PrinterProfile> {
+    let mut v = presets::builtin();
+    v.extend(st.store.load::<UserPresets>("presets.json", presets::PRESET_SCHEMA).value.profiles);
+    v.into_iter().find(|p| p.id == id)
+}
+
+/// `mode`: "source" runs source-only checks; "file" checks one file against the
+/// selected standard/profile (e.g. an already converted PDF).
+#[tauri::command]
+async fn preflight(st: State<'_, AppState>, path: String, options: ConversionOptions, printer_id: Option<String>, mode: String, with_ink: bool) -> Result<PreflightResult, String> {
+    let printer = printer_id.as_deref().and_then(|id| find_printer(&st, id));
+    let engine = if with_ink { Some(locate_engine(&st)?) } else { None };
+    tauri::async_runtime::spawn_blocking(move || {
+        let (insp, mut checks) = if mode == "source" {
+            convert::preflight_only(Path::new(&path), &options, printer.as_ref())?
+        } else {
+            let i = inspect::inspect_pdf(Path::new(&path))?;
+            let c = checks::standalone_checks(&i, &options, printer.as_ref(), None, options.icc.as_ref().map(|r| r.sha256.as_str()));
+            (i, c)
+        };
+        let mut ink = None;
+        if let (Some(e), true) = (engine.as_ref(), options.tac_limit.is_some() || with_ink) {
+            let cancel = AtomicBool::new(false);
+            let rep = analysis::analyze_ink(e, Path::new(&path), options.tac_limit, &cancel, &mut |_| {})?;
+            if mode != "source" {
+                checks = checks::standalone_checks(&insp, &options, printer.as_ref(), Some(&rep), options.icc.as_ref().map(|r| r.sha256.as_str()));
+            } else if let Some(limit) = options.tac_limit {
+                checks.push(
+                    CheckResult::new(
+                        "src.tac",
+                        "Total area coverage of source (estimate)",
+                        if rep.pages_over_limit.is_empty() { cindrix_core::types::CheckStatus::Pass } else { cindrix_core::types::CheckStatus::Warning },
+                        "estimated before conversion; the converted output is measured again",
+                    )
+                    .measured(format!("max {:.1}% on page {}", rep.max_tac, rep.max_tac_page))
+                    .expected(format!("<= {:.0}%", limit))
+                    .optional()
+                    .tool("Ghostscript pamcmyk32 render"),
+                );
+            }
+            ink = Some(rep);
+        }
+        let readiness = checks::readiness(&checks, options.standard);
+        Ok::<_, String>(PreflightResult { inspection: insp, checks, ink, readiness })
+    })
+    .await
+    .map_err(s)?
+}
+
+#[tauri::command]
+async fn page_geometry(st: State<'_, AppState>, path: String) -> Result<Arc<PdfInspection>, String> {
+    let key = {
+        let m = std::fs::metadata(&path).map_err(s)?;
+        format!("{}|{}|{:?}", path, m.len(), m.modified().ok())
+    };
+    if let Some(c) = st.inspect_cache.lock().unwrap().get(&key) {
+        return Ok(c.clone());
+    }
+    let p = path.clone();
+    let i = tauri::async_runtime::spawn_blocking(move || inspect::inspect_pdf(Path::new(&p))).await.map_err(s)??;
+    let a = Arc::new(i);
+    let mut cache = st.inspect_cache.lock().unwrap();
+    if cache.len() > 8 {
+        cache.clear();
+    }
+    cache.insert(key, a.clone());
+    Ok(a)
+}
+
+/// Screen preview as a PNG data URL. RGB display rendering: not a colour proof.
+#[tauri::command]
+async fn render_preview(st: State<'_, AppState>, path: String, page: u32, dpi: u32) -> Result<String, String> {
+    let engine = locate_engine(&st)?;
+    let dpi = dpi.clamp(24, 200);
+    tauri::async_runtime::spawn_blocking(move || {
+        let cancel = AtomicBool::new(false);
+        let png = cindrix_core::raster::render_png(&engine, Path::new(&path), page.max(1), dpi, &cancel)?;
+        Ok::<_, String>(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png)))
+    })
+    .await
+    .map_err(s)?
+}
+
+// ---- conversion jobs ---------------------------------------------------
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct JobItem {
+    id: String,
+    path: String,
+    printer_id: Option<String>,
+    /// Per-file override of the whole option set (optional).
+    options: Option<ConversionOptions>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BatchRequest {
+    items: Vec<JobItem>,
+    options: ConversionOptions,
+    output_dir: String,
+    naming: String,
+    suffix: String,
+    collision: String,
+    overwrite_approved: bool,
+    concurrency: u32,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct JobDone {
+    item_id: String,
+    job_id: String,
+    status: JobStatus,
+    readiness: Readiness,
+    message: String,
+    output_path: Option<String>,
+    output_size: Option<u64>,
+    elapsed_ms: u64,
+    marked_unverified: bool,
+    pass: usize,
+    fail: usize,
+    warn: usize,
+    unknown: usize,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ProgressEvent {
+    item_id: String,
+    job_id: String,
+    phase: String,
+    page: u32,
+    total: u32,
+    message: String,
+}
+
+#[tauri::command]
+fn start_batch(app: AppHandle, st: State<AppState>, req: BatchRequest) -> Result<(), String> {
+    let engine = locate_engine(&st)?;
+    engine.require_ready()?;
+    if req.output_dir.trim().is_empty() {
+        return Err("Choose an output folder first.".into());
+    }
+    let naming = if req.naming == "original" { Naming::Original } else { Naming::Suffix(req.suffix.clone()) };
+    let collision = match req.collision.as_str() {
+        "fail" => Collision::Fail,
+        "overwrite" => Collision::Overwrite,
+        _ => Collision::Number,
+    };
+    let batch_cancel = Arc::new(AtomicBool::new(false));
+    *st.batch_cancel.lock().unwrap() = batch_cancel.clone();
+    let queue = Arc::new(Mutex::new(req.items.clone().into_iter().collect::<std::collections::VecDeque<_>>()));
+    let workers = req.concurrency.clamp(1, 3);
+    let temp_root = std::env::temp_dir();
+    let app_dir = st.app_dir.clone();
+    let store = st.store.clone();
+    let printers: Vec<PrinterProfile> = {
+        let mut v = presets::builtin();
+        v.extend(store.load::<UserPresets>("presets.json", presets::PRESET_SCHEMA).value.profiles);
+        v
+    };
+    let verapdf = {
+        let sset: AppSettings = store.load("settings.json", SETTINGS_SCHEMA).value;
+        (!sset.verapdf_path.trim().is_empty()).then(|| PathBuf::from(sset.verapdf_path.trim()))
+    };
+    let _ = app_dir;
+    let req = Arc::new(req);
+    for _ in 0..workers {
+        let (queue, req, engine, app, store, printers, batch_cancel, verapdf, temp_root) =
+            (queue.clone(), req.clone(), engine.clone(), app.clone(), store.clone(), printers.clone(), batch_cancel.clone(), verapdf.clone(), temp_root.clone());
+        let jobs = app.state::<AppState>().jobs.lock().unwrap().clone();
+        let _ = jobs;
+        std::thread::spawn(move || loop {
+            let item = { queue.lock().unwrap().pop_front() };
+            let Some(item) = item else { break };
+            let job_id = convert::new_job_id();
+            let flag = Arc::new(AtomicBool::new(batch_cancel.load(Ordering::SeqCst)));
+            app.state::<AppState>().jobs.lock().unwrap().insert(item.id.clone(), flag.clone());
+            let printer = item.printer_id.as_deref().and_then(|id| printers.iter().find(|p| p.id == id).cloned());
+            let spec = JobSpec {
+                id: job_id.clone(),
+                input: PathBuf::from(&item.path),
+                output_dir: PathBuf::from(&req.output_dir),
+                naming: if req.naming == "original" { Naming::Original } else { Naming::Suffix(req.suffix.clone()) },
+                collision: match req.collision.as_str() {
+                    "fail" => Collision::Fail,
+                    "overwrite" => Collision::Overwrite,
+                    _ => Collision::Number,
+                },
+                overwrite_approved: req.overwrite_approved,
+                options: item.options.clone().unwrap_or_else(|| req.options.clone()),
+                printer,
+                verapdf: verapdf.clone(),
+                temp_root: temp_root.clone(),
+            };
+            let item_id = item.id.clone();
+            // a canceled batch skips the remaining items quickly
+            let cancel_both = {
+                let f = flag.clone();
+                let b = batch_cancel.clone();
+                let watcher_done = Arc::new(AtomicBool::new(false));
+                let wd = watcher_done.clone();
+                let f2 = f.clone();
+                std::thread::spawn(move || {
+                    while !wd.load(Ordering::SeqCst) {
+                        if b.load(Ordering::SeqCst) {
+                            f2.store(true, Ordering::SeqCst);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                });
+                (f, watcher_done)
+            };
+            let report = {
+                let app2 = app.clone();
+                let jid = job_id.clone();
+                let iid = item_id.clone();
+                convert::run_job(&engine, &spec, &cancel_both.0, &mut |p| {
+                    let _ = app2.emit("job-progress", ProgressEvent { item_id: iid.clone(), job_id: jid.clone(), phase: p.phase, page: p.page, total: p.total, message: p.message });
+                })
+            };
+            cancel_both.1.store(true, Ordering::SeqCst);
+            app.state::<AppState>().jobs.lock().unwrap().remove(&item_id);
+            let _ = store.save_report(&report);
+            let _ = store.add_history(HistoryEntry {
+                id: report.job_id.clone(),
+                started_at: report.started_at.clone(),
+                source_path: report.source_path.clone(),
+                output_path: report.output_path.clone(),
+                status: report.status,
+                readiness: report.readiness,
+                standard: report.options.standard.label().into(),
+                elapsed_ms: report.elapsed_ms,
+                source_size: report.source_size,
+                output_size: report.output_size,
+                message: report.status_reason.clone(),
+            });
+            use cindrix_core::types::CheckStatus as C;
+            let all: Vec<&CheckResult> = report.source_checks.iter().chain(report.output_checks.iter()).collect();
+            let _ = app.emit(
+                "job-done",
+                JobDone {
+                    item_id,
+                    job_id: report.job_id.clone(),
+                    status: report.status,
+                    readiness: report.readiness,
+                    message: report.status_reason.clone(),
+                    output_path: report.output_path.clone(),
+                    output_size: report.output_size,
+                    elapsed_ms: report.elapsed_ms,
+                    marked_unverified: report.marked_unverified,
+                    pass: all.iter().filter(|c| c.status == C::Pass).count(),
+                    fail: all.iter().filter(|c| c.status == C::Fail).count(),
+                    warn: all.iter().filter(|c| c.status == C::Warning).count(),
+                    unknown: all.iter().filter(|c| c.status == C::CannotVerify).count(),
+                },
+            );
+        });
+    }
+    let _ = (naming, collision);
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_item(st: State<AppState>, item_id: String) {
+    if let Some(f) = st.jobs.lock().unwrap().get(&item_id) {
+        f.store(true, Ordering::SeqCst);
+    }
+}
+
+#[tauri::command]
+fn cancel_all(st: State<AppState>) {
+    st.batch_cancel.lock().unwrap().store(true, Ordering::SeqCst);
+    for f in st.jobs.lock().unwrap().values() {
+        f.store(true, Ordering::SeqCst);
+    }
+}
+
+// ---- reports / history -------------------------------------------------
+
+#[tauri::command]
+fn history_list(st: State<AppState>) -> Vec<HistoryEntry> {
+    st.store.load::<History>("history.json", 1).value.entries
+}
+
+#[tauri::command]
+fn history_clear(st: State<AppState>) -> Result<(), String> {
+    st.store.clear_history()
+}
+
+#[tauri::command]
+fn get_report(st: State<AppState>, job_id: String) -> Result<ConversionReport, String> {
+    if !job_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("Invalid report id".into());
+    }
+    let p = st.store.path("reports").join(format!("{job_id}.json"));
+    serde_json::from_slice(&std::fs::read(&p).map_err(|_| "Report not found (history was cleared?)".to_string())?).map_err(s)
+}
+
+#[tauri::command]
+fn export_report(st: State<AppState>, job_id: String, format: String, path: String) -> Result<(), String> {
+    let r = get_report(st, job_id)?;
+    let data = if format == "md" { r.to_markdown().into_bytes() } else { serde_json::to_vec_pretty(&r).map_err(s)? };
+    std::fs::write(path, data).map_err(s)
+}
+
+fn spawn_detached(mut c: std::process::Command) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    c.spawn().map(|_| ()).map_err(s)
+}
+
+/// Open a file with the default application or reveal it in the file manager.
+/// Paths come from conversion results or user selections; no shell is involved.
+#[tauri::command]
+fn open_path(path: String, reveal: bool) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    if !p.exists() {
+        return Err("The file or folder no longer exists.".into());
+    }
+    #[cfg(windows)]
+    {
+        let mut c = std::process::Command::new("explorer.exe");
+        if reveal && p.is_file() {
+            c.arg(format!("/select,{}", p.display()));
+        } else {
+            c.arg(&p);
+        }
+        // explorer returns exit code 1 even on success; do not wait
+        spawn_detached(c)
+    }
+    #[cfg(not(windows))]
+    {
+        let target = if reveal && p.is_file() { p.parent().map(|x| x.to_path_buf()).unwrap_or(p.clone()) } else { p.clone() };
+        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        spawn_detached({
+            let mut c = std::process::Command::new(opener);
+            c.arg(target);
+            c
+        })
+    }
+}
+
+#[tauri::command]
+fn file_sha256(path: String) -> Result<String, String> {
+    icc::sha256_file(Path::new(&path))
+}
+
+#[tauri::command]
+fn write_selftest_result(path: String, contents: String) -> Result<(), String> {
+    // Only used by the scripted self-test when CINDRIX_SELFTEST is set.
+    if std::env::var_os("CINDRIX_SELFTEST").is_none() {
+        return Err("self-test not enabled".into());
+    }
+    std::fs::write(path, contents).map_err(s)
+}
+
+#[tauri::command]
+fn validate_options(options: ConversionOptions) -> Vec<cindrix_core::options::Conflict> {
+    options.validate()
+}
+
+/// Options implied by a printer profile (ICC choice, strictness and naming stay with the user).
+#[tauri::command]
+fn apply_preset(st: State<AppState>, options: ConversionOptions, id: String) -> Result<ConversionOptions, String> {
+    let p = find_printer(&st, &id).ok_or("Unknown printer profile")?;
+    let mut o = options;
+    p.apply_to(&mut o);
+    Ok(o)
+}
+
+/// Write text chosen through a native "save as" dialog (reports, exported diagnostics).
+#[tauri::command]
+fn save_text(path: String, contents: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    if p.extension().is_none_or(|e| !["json", "md", "txt", "csv"].contains(&e.to_string_lossy().to_lowercase().as_str())) {
+        return Err("Only .json, .md, .txt and .csv files can be written here.".into());
+    }
+    std::fs::write(p, contents).map_err(s)
+}
+
+#[tauri::command]
+fn exit_app(app: AppHandle) {
+    app.exit(0);
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_else(|| PathBuf::from("."));
+    let data_dir = std::env::var_os("CINDRIX_DATA_DIR").map(PathBuf::from).unwrap_or_else(|| pick_data_dir(&app_dir));
+    let store = Store::open(&data_dir).expect("cannot open data folder");
+    // sweep stale temp artefacts from a previous crash (only our own marker names)
+    sweep_stale_temp();
+    let state = AppState {
+        app_dir,
+        store,
+        data_warnings: Mutex::new(vec![]),
+        jobs: Mutex::new(HashMap::new()),
+        batch_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+        inspect_cache: Mutex::new(HashMap::new()),
+    };
+    // validate persisted files early so recovery warnings reach the UI
+    {
+        let mut w = state.data_warnings.lock().unwrap();
+        if let Some(x) = state.store.load::<AppSettings>("settings.json", SETTINGS_SCHEMA).warning {
+            w.push(x);
+        }
+        if let Some(x) = state.store.load::<History>("history.json", 1).warning {
+            w.push(x);
+        }
+        if let Some(x) = state.store.load::<IccLibrary>("icc.json", 1).warning {
+            w.push(x);
+        }
+        if let Some(x) = state.store.load::<UserPresets>("presets.json", presets::PRESET_SCHEMA).warning {
+            w.push(x);
+        }
+    }
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            engine_status,
+            license_text,
+            get_settings,
+            save_settings,
+            list_presets,
+            save_preset,
+            delete_preset,
+            export_preset,
+            import_preset,
+            icc_list,
+            icc_import,
+            icc_remove,
+            icc_inspect,
+            icc_scan_system,
+            inspect_inputs,
+            add_folder,
+            preflight,
+            page_geometry,
+            render_preview,
+            start_batch,
+            cancel_item,
+            cancel_all,
+            history_list,
+            history_clear,
+            get_report,
+            export_report,
+            open_path,
+            file_sha256,
+            write_selftest_result,
+            validate_options,
+            apply_preset,
+            save_text,
+            exit_app,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Cindrix Converter");
+}
+
+fn sweep_stale_temp() {
+    // job folders are named cindrix-<id> in the system temp dir; remove ones older than a day
+    let tmp = std::env::temp_dir();
+    if let Ok(rd) = std::fs::read_dir(&tmp) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with("cindrix-") && e.path().is_dir() {
+                let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 86_400);
+                if old {
+                    let _ = std::fs::remove_dir_all(e.path());
+                }
+            }
+        }
+    }
+}
