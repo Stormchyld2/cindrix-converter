@@ -16,12 +16,20 @@ async function until(fn: () => boolean, ms: number, what: string) {
 }
 const q = <T extends Element>(sel: string) => document.querySelector(sel) as T | null;
 
+export function selftestInstallErrorHook(result: string) {
+  const send = (m: string) => api.selftestResult(result + ".jserr", m).catch(() => {});
+  window.addEventListener("error", (e) => send(`error: ${e.message} @ ${e.filename}:${e.lineno}`));
+  window.addEventListener("unhandledrejection", (e) => send(`rejection: ${String(e.reason)}`));
+}
+
 export async function selftestRun() {
   const steps: { step: string; ok: boolean; detail?: string }[] = [];
   const rec = (step: string, ok: boolean, detail?: string) => steps.push({ step, ok, detail });
   let spec: Spec | null = null;
   try {
     spec = JSON.parse(app.info!.selftest!) as Spec;
+    selftestInstallErrorHook(spec.result);
+    await api.selftestResult(spec.result + ".started", "js running");
     rec("webview", true, `${app.info!.webview} on ${app.info!.platform}`);
     rec("engine", !!app.engine?.ok, app.engine?.ok ? `${app.engine.engine!.version} ${app.engine.engine!.origin} ${app.engine.engine!.exe}` : (app.engine?.error ?? "none"));
     rec("data-dir", true, app.info!.dataDir);

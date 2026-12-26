@@ -728,6 +728,7 @@ fn exit_app(app: AppHandle) {
 pub fn run() {
     let app_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_else(|| PathBuf::from("."));
     let data_dir = std::env::var_os("CINDRIX_DATA_DIR").map(PathBuf::from).unwrap_or_else(|| pick_data_dir(&app_dir));
+    selftest_log(&format!("run: app_dir={} data_dir={}", app_dir.display(), data_dir.display()));
     let store = Store::open(&data_dir).expect("cannot open data folder");
     // sweep stale temp artefacts from a previous crash (only our own marker names)
     sweep_stale_temp();
@@ -758,6 +759,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
+        .on_page_load(|w, payload| {
+            selftest_log(&format!("page_load {:?} {}", payload.event(), payload.url()));
+            let _ = w;
+        })
         .invoke_handler(tauri::generate_handler![
             app_info,
             engine_status,
@@ -796,6 +801,17 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Cindrix Converter");
+}
+
+/// Diagnostic breadcrumbs for the scripted self-test only (no effect unless CINDRIX_SELFTEST is set).
+fn selftest_log(line: &str) {
+    use std::io::Write;
+    let Ok(spec) = std::env::var("CINDRIX_SELFTEST") else { return };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&spec) else { return };
+    let Some(res) = v.get("result").and_then(|r| r.as_str()) else { return };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(format!("{res}.log")) {
+        let _ = writeln!(f, "{line}");
+    }
 }
 
 fn sweep_stale_temp() {

@@ -73,14 +73,29 @@ jobs:
                      outDir = $out; icc = "$dest\ghostscript\iccprofiles\default_cmyk.icc"; result = $res } | ConvertTo-Json -Compress
           $env:CINDRIX_SELFTEST = $spec
           $p = Start-Process -FilePath "$dest\CindrixConverter.exe" -PassThru
-          Start-Sleep -Seconds 45
+          Start-Sleep -Seconds 40
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
           [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
           $bmp.Save("evidence\screenshot-convert.png")
-          if (-not $p.WaitForExit(240000)) { $p.Kill(); throw "self-test did not finish" }
-          if (-not (Test-Path $res)) { throw "self-test wrote no result (app crashed or WebView2 failed to start)" }
+          # artifacts cannot be fetched from every environment, so also print a small JPEG as base64 into the log
+          $w = 1100; $h = [int]($b.Height * $w / $b.Width)
+          $small = New-Object System.Drawing.Bitmap $bmp, $w, $h
+          $enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq "image/jpeg" }
+          $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
+          $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 70L
+          $small.Save("evidence\screenshot-convert.jpg", $enc, $ep)
+          "---SCREENSHOT-BASE64-BEGIN---"
+          [Convert]::ToBase64String([IO.File]::ReadAllBytes("evidence\screenshot-convert.jpg")) -split "(.{1,200})" | Where-Object { $_ }
+          "---SCREENSHOT-BASE64-END---"
+          $finished = $p.WaitForExit(200000)
+          "--- diagnostics ---"
+          "finished=$finished responding=$($p.Responding) title=$($p.MainWindowTitle)"
+          Get-Process | Where-Object { $_.Name -match "Cindrix|msedgewebview2" } | Select-Object Name, Id, MainWindowTitle | Format-Table | Out-String
+          foreach ($f in Get-ChildItem "C:\Temp" -Filter "selftest-result.json*") { "== $($f.Name)"; Get-Content $f.FullName }
+          if (-not $finished) { $p.Kill() }
+          if (-not (Test-Path $res)) { throw "self-test wrote no result (app crashed, hung or WebView2 failed to start)" }
           Copy-Item $res evidence\selftest-result.json
           Get-Content $res
           $r = Get-Content $res | ConvertFrom-Json
@@ -88,6 +103,14 @@ jobs:
           # independent look at the outputs produced by the portable run
           Get-ChildItem $out | Select-Object Name, Length | Format-Table | Out-String | Tee-Object evidence\outputs.txt
           & .\target\release\cindrix-cli.exe inspect (Get-ChildItem $out -Filter *.pdf | Select-Object -First 1).FullName | Out-File evidence\inspect-first-output.txt
+          Get-Content evidence\inspect-first-output.txt -TotalCount 60
+
+      - name: Windows diagnostics on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-30)} -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match "Application Error|\.NET|Windows Error" -or $_.Message -match "Cindrix|msedgewebview2" } | Select-Object -First 8 TimeCreated, ProviderName, Message | Format-List | Out-String
+          Get-ChildItem C:\Temp -ErrorAction SilentlyContinue | Select-Object Name, Length | Format-Table | Out-String
 
       - name: Fail the run if the core tests failed
         if: steps.coretests.outcome == 'failure'
