@@ -19,3 +19,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 cindrix-core = { path = "../crates/cindrix-core" }
 base64 = "0.22"
+
+[features]
+# Serve the embedded frontend (dist/) instead of the Vite dev server. On by default so a plain
+# `cargo build --release` produces a working portable app; `tauri dev` uses --no-default-features.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
