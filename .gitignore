@@ -13,3 +13,4 @@ node_modules/
 /*.exe
 /*.dll
 .DS_Store
+/src-tauri/gen/

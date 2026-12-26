@@ -60,7 +60,7 @@ input[type=checkbox] { accent-color: var(--accent); }
 .tools { display: flex; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .preview { flex: 1; min-height: 120px; background: #090c12; overflow: auto; display: flex; align-items: flex-start; justify-content: center; position: relative; }
 .preview img { image-rendering: auto; background: #fff; }
-.pvwrap { position: relative; display: inline-block; margin: 8px; }
+.pvwrap { max-width: 100%; position: relative; display: inline-block; margin: 8px; }
 .ov { position: absolute; pointer-events: none; border: 1px solid; }
 .ov.trim { border-color: #2fd0ff; } .ov.bleed { border-color: #ff5ac8; border-style: dashed; }
 .seg { display: inline-flex; } .seg button { border-radius: 0; } .seg button:first-child { border-radius: 5px 0 0 5px; } .seg button:last-child { border-radius: 0 5px 5px 0; } .seg button.on { background: var(--accent); border-color: var(--accent); }
@@ -68,8 +68,9 @@ input[type=checkbox] { accent-color: var(--accent); }
 .crow { display: grid; grid-template-columns: 86px 1fr; gap: 8px; padding: 5px 10px; border-bottom: 1px solid #1d2535; }
 .crow .t { font-weight: 600; } .crow .r { color: var(--dim); font-size: 12px; }
 .footer { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-top: 1px solid var(--line); background: #0a0d13; }
-.footer .grow { flex: 1; } .footer .out { display: flex; gap: 8px; align-items: center; flex: 2; }
-.footer .out input { flex: 1; }
+.footer .grow { flex: 1; } .footer { flex-wrap: wrap; }
+.footer .out { display: flex; gap: 8px; align-items: center; flex: 5 1 560px; flex-wrap: wrap; }
+.footer .out input[type=text]:first-of-type { flex: 1 1 220px; min-width: 200px; width: auto; }
 .footer .big { padding: 10px 34px; font-size: 15px; }
 .page { padding: 14px; overflow: auto; flex: 1; }
 table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
@@ -91,3 +92,5 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
 pre { background: #0a0d13; border: 1px solid var(--line); padding: 8px; overflow: auto; max-height: 300px; white-space: pre-wrap; word-break: break-word; font-size: 12px; }
 .mono { font-family: Consolas, monospace; font-size: 12px; }
 .sr { position: absolute; left: -9999px; }
+
+.preview img.fit { max-width: 100%; height: auto; }

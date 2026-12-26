@@ -1,0 +1,97 @@
+{
+  "ok": true,
+  "steps": [
+    {
+      "step": "webview",
+      "ok": true,
+      "detail": "2.52.6 on linux x86_64"
+    },
+    {
+      "step": "engine",
+      "ok": true,
+      "detail": "10.08.1 environment /opt/gsroot/bin/gs"
+    },
+    {
+      "step": "data-dir",
+      "ok": true,
+      "detail": "/tmp/st/data"
+    },
+    {
+      "step": "icc-import",
+      "ok": true,
+      "detail": "Artifex CMYK SWOP Profile"
+    },
+    {
+      "step": "queue",
+      "ok": true,
+      "detail": "geometry_alternating.pdf, cover_spread.pdf"
+    },
+    {
+      "step": "convert-button-enabled",
+      "ok": true,
+      "detail": "Convert (2)"
+    },
+    {
+      "step": "convert:geometry_alternating.pdf",
+      "ok": true,
+      "detail": "warning unverified Converted. Measured checks passed; standards compliance and/or some printer requirements are NOT independently verified."
+    },
+    {
+      "step": "convert:cover_spread.pdf",
+      "ok": true,
+      "detail": "warning unverified Converted. Measured checks passed; standards compliance and/or some printer requirements are NOT independently verified."
+    },
+    {
+      "step": "chips-rendered",
+      "ok": true,
+      "detail": "Done – see checks | Done – see checks"
+    },
+    {
+      "step": "preview-converted-rendered",
+      "ok": true,
+      "detail": "450x650"
+    },
+    {
+      "step": "trim-overlay",
+      "ok": true,
+      "detail": "TrimBox overlay present on converted output"
+    },
+    {
+      "step": "preflight-ui",
+      "ok": true,
+      "detail": "unverifiedUNVERIFIED – measured checks passed; standard not independently validated Warning Source fonts embedded some fonts are not embedded; the engine will substitute and embed other outlinesWarning Source colour spaces colour spaces found in content and imagesCannot verify Crop / registration ma"
+    },
+    {
+      "step": "screen:preflight",
+      "ok": true,
+      "detail": "preflight"
+    },
+    {
+      "step": "screen:profiles",
+      "ok": true,
+      "detail": "profiles"
+    },
+    {
+      "step": "screen:icc",
+      "ok": true,
+      "detail": "icc"
+    },
+    {
+      "step": "screen:settings",
+      "ok": true,
+      "detail": "settings"
+    },
+    {
+      "step": "screen:history",
+      "ok": true,
+      "detail": "history"
+    },
+    {
+      "step": "settings-engine-card",
+      "ok": true,
+      "detail": "Ghostscript engine Version 10.08.1 (tested version) · origin: environment /opt/gsroot/bin/gs Required devices: ap3250, appledmp, atx23, atx24, atx38, bbox, bit, bitcmyk, bitrgb, bitrgbtags, bjcgray, b"
+    }
+  ],
+  "ua": "Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15",
+  "time": "2026-12-26T17:29:35.692Z"
+}

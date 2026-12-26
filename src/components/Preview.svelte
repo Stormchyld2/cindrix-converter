@@ -70,7 +70,7 @@
   {:else if err}<p class="err" style="margin:auto;padding:10px">{err}</p>
   {:else if src}
     <div class="pvwrap">
-      <img {src} alt="Page {page} preview" />
+      <img {src} class:fit={zoom === 1} alt="Page {page} preview" />
       {#if overlay}{#each rects as r}<div class="ov {r.cls}" style={r.s}></div>{/each}{/if}
     </div>
   {/if}

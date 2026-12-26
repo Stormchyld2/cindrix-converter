@@ -1,0 +1,23 @@
+# Third-party notices
+
+Cindrix Converter is for the owner's personal use. Public binary releases are not made.
+
+## Ghostscript (bundled in private portable builds, not in this repository)
+
+- Ghostscript 10.08.1, © Artifex Software, Inc., licensed under the **GNU Affero General Public License v3**.
+- Official source and binaries: <https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/tag/gs10081>.
+- The Windows binaries are taken unmodified from the official `gs10081w64.exe` installer (SHA-256 recorded in
+  `scripts/fetch-ghostscript.ps1`) by extracting it, never by compiling a modified copy.
+- The licence text ships next to the binaries (`ghostscript/doc/COPYING`, copied to `licenses/`).
+- Ghostscript is started only as a separate command-line process; Cindrix Converter does not link it.
+  Corresponding source for the bundled version is available at the URL above (`ghostpdl-10.08.1.tar.gz`).
+
+## Rust crates and npm packages
+
+Tauri 2 (MIT/Apache-2.0), lopdf (MIT), sha2 and flate2 (MIT/Apache-2.0), serde, Svelte 5 (MIT) and Vite (MIT).
+Run `cargo license` / `npm ls` for the full tree.
+
+## Microsoft components
+
+The Microsoft Edge WebView2 Evergreen runtime is required (preinstalled on current Windows 10/11) and is not bundled.
+The Microsoft Visual C++ x64 runtime DLLs needed by Ghostscript are copied app-locally from the build machine when available.

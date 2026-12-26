@@ -136,7 +136,7 @@
       <div class="row check"><label><input type="checkbox" bind:checked={o.strict} onchange={scheduleSave} /> Strict mode (block output on failed checks)</label></div>
       {#if !o.strict}<div class="row check"><label><input type="checkbox" bind:checked={o.allowUnverifiedOutput} onchange={scheduleSave} /> Publish failed output as “-UNVERIFIED”</label></div>{/if}
       {#each app.conflicts as c}<div class="err" role="alert">⚠ {c.message}</div>{/each}
-      {#if prof}<details style="margin-top:8px"><summary class="hint">Profile notes ({prof.sources.length} source(s), verified {prof.sources[0]?.verifiedOn ?? "?"})</summary>
+      {#if prof}<details style="margin-top:8px"><summary class="hint">Profile notes {prof.sources.length ? `(${prof.sources.length} printer source(s), last verified ${prof.sources[0].verifiedOn})` : "(generic profile, not tied to a specific printer)"}</summary>
         {#each prof.notes as n}<div class="hint">• {n}</div>{/each}
         {#each prof.unautomatable as n}<div class="hint">• Not machine-checkable: {n}</div>{/each}</details>{/if}
     </div>

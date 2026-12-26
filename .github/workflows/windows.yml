@@ -1,0 +1,95 @@
+name: windows-validation
+
+# Real Windows + WebView2 validation. Nothing built here is published: only small text/PNG evidence is
+# uploaded as workflow artifacts; the Ghostscript-bundled portable build is NEVER uploaded.
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/**]
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Record environment and prove no Ghostscript is preinstalled
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory evidence | Out-Null
+          $info = [ordered]@{}
+          $info.os = (Get-CimInstance Win32_OperatingSystem).Caption + " " + (Get-CimInstance Win32_OperatingSystem).Version
+          $info.gsOnPath = [bool](Get-Command gswin64c.exe, gswin32c.exe, gs.exe -ErrorAction SilentlyContinue)
+          $info.gsRegistry = (Test-Path 'HKLM:\SOFTWARE\Artifex') -or (Test-Path 'HKLM:\SOFTWARE\GPL Ghostscript') -or (Test-Path 'HKLM:\SOFTWARE\WOW6432Node\Artifex')
+          $info.gsProgramFiles = (Test-Path "$env:ProgramFiles\gs")
+          $wv = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue
+          $info.webview2 = if ($wv) { $wv.pv } else { "not found" }
+          $info | ConvertTo-Json | Tee-Object evidence\environment.json
+          if ($info.gsOnPath -or $info.gsRegistry -or $info.gsProgramFiles) { throw "A system Ghostscript is present: this run would not prove portable operation" }
+
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+
+      - name: Fetch and verify bundled Ghostscript (private build input, git-ignored)
+        shell: pwsh
+        run: ./scripts/fetch-ghostscript.ps1
+
+      - name: Frontend checks
+        shell: pwsh
+        run: |
+          npm ci
+          npx vitest run
+          npm run build
+
+      - name: Core tests against the real bundled Ghostscript (Windows)
+        shell: pwsh
+        env:
+          CINDRIX_GS_ROOT: ${{ github.workspace }}\ghostscript
+          CINDRIX_REQUIRE_GS: "1"
+        run: cargo test -p cindrix-core --release -- --test-threads=2 2>&1 | Tee-Object evidence\cargo-test.txt
+
+      - name: Build app and private portable folder
+        shell: pwsh
+        run: |
+          cargo build --release -p cindrix-converter -p cindrix-core --bins
+          ./scripts/package-portable.ps1
+
+      - name: Portable run from a path with spaces and non-ASCII characters (scripted WebView2 self-test)
+        shell: pwsh
+        run: |
+          $dest = "C:\Temp\Cindrix Übung (test)"
+          New-Item -ItemType Directory $dest | Out-Null
+          Copy-Item -Recurse portable\CindrixConverter\* $dest
+          # scrub anything that could point at a Ghostscript outside the portable folder
+          foreach ($v in "GS_LIB","GS_OPTIONS","GS_DEVICE","GS_FONTPATH","GS_DLL","CINDRIX_GS_ROOT") { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
+          $fx = "C:\Temp\fixtures"; New-Item -ItemType Directory $fx | Out-Null
+          & .\target\release\cindrix-cli.exe fixtures $fx
+          $out = "C:\Temp\out ü"; New-Item -ItemType Directory $out | Out-Null
+          $res = "C:\Temp\selftest-result.json"
+          $spec = @{ inputs = @("$fx\geometry_alternating.pdf", "$fx\geometry_mixed.pdf", "$fx\images.pdf");
+                     outDir = $out; icc = "$dest\ghostscript\iccprofiles\default_cmyk.icc"; result = $res } | ConvertTo-Json -Compress
+          $env:CINDRIX_SELFTEST = $spec
+          $p = Start-Process -FilePath "$dest\CindrixConverter.exe" -PassThru
+          Start-Sleep -Seconds 45
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("evidence\screenshot-convert.png")
+          if (-not $p.WaitForExit(240000)) { $p.Kill(); throw "self-test did not finish" }
+          if (-not (Test-Path $res)) { throw "self-test wrote no result (app crashed or WebView2 failed to start)" }
+          Copy-Item $res evidence\selftest-result.json
+          Get-Content $res
+          $r = Get-Content $res | ConvertFrom-Json
+          if (-not $r.ok) { throw "self-test reported failures" }
+          # independent look at the outputs produced by the portable run
+          Get-ChildItem $out | Select-Object Name, Length | Format-Table | Out-String | Tee-Object evidence\outputs.txt
+          & .\target\release\cindrix-cli.exe inspect (Get-ChildItem $out -Filter *.pdf | Select-Object -First 1).FullName | Out-File evidence\inspect-first-output.txt
+
+      - name: Upload evidence (no binaries)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-evidence
+          path: evidence/
