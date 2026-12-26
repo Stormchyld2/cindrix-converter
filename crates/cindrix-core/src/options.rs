@@ -1,0 +1,669 @@
+//! Conversion options, compatibility rules and Ghostscript argument planning.
+//!
+//! Incompatible combinations are rejected (fail closed) in the backend; UI
+//! disabling is only a convenience. Every flag below was exercised against
+//! Ghostscript 10.08.1 (see docs/GHOSTSCRIPT-RESEARCH.md and the
+//! integration tests in crates/cindrix-core/tests).
+
+use crate::gs::ps_string;
+use crate::icc::IccInfo;
+use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum OutputStandard {
+    Pdf,
+    PdfX1a,
+    PdfX3,
+    #[default]
+    PdfX4,
+    PdfA1b,
+    PdfA2b,
+    PdfA3b,
+}
+
+impl OutputStandard {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pdf => "PDF (no standard)",
+            Self::PdfX1a => "PDF/X-1a:2001",
+            Self::PdfX3 => "PDF/X-3:2002",
+            Self::PdfX4 => "PDF/X-4",
+            Self::PdfA1b => "PDF/A-1b",
+            Self::PdfA2b => "PDF/A-2b",
+            Self::PdfA3b => "PDF/A-3b",
+        }
+    }
+    pub fn is_x(self) -> bool {
+        matches!(self, Self::PdfX1a | Self::PdfX3 | Self::PdfX4)
+    }
+    pub fn is_a(self) -> bool {
+        matches!(self, Self::PdfA1b | Self::PdfA2b | Self::PdfA3b)
+    }
+    /// Does the standard permit live transparency?
+    pub fn allows_transparency(self) -> bool {
+        matches!(self, Self::Pdf | Self::PdfX4 | Self::PdfA2b | Self::PdfA3b)
+    }
+    pub fn gts_pdfx_version(self) -> Option<&'static str> {
+        match self {
+            Self::PdfX1a => Some("PDF/X-1a:2001"),
+            Self::PdfX3 => Some("PDF/X-3:2002"),
+            Self::PdfX4 => Some("PDF/X-4"),
+            _ => None,
+        }
+    }
+    pub fn max_pdf_version(self) -> Option<&'static str> {
+        match self {
+            Self::PdfX1a | Self::PdfX3 => Some("1.3"),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ColorMode {
+    Preserve,
+    #[default]
+    Cmyk,
+    Rgb,
+    Gray,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum RenderingIntent {
+    #[default]
+    Perceptual,
+    RelativeColorimetric,
+    Saturation,
+    AbsoluteColorimetric,
+}
+
+impl RenderingIntent {
+    pub fn gs_value(self) -> u8 {
+        match self {
+            Self::Perceptual => 0,
+            Self::RelativeColorimetric => 1,
+            Self::Saturation => 2,
+            Self::AbsoluteColorimetric => 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum CompressionPreset {
+    /// Flate only, no downsampling, no lossy recompression.
+    Lossless,
+    /// 300 ppi colour/gray above 450 ppi, 1200 ppi mono, high-quality JPEG.
+    #[default]
+    Balanced,
+    /// 150 ppi screen-ish, medium JPEG. Not for print.
+    Small,
+    Custom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Downsample {
+    #[default]
+    Bicubic,
+    Average,
+    Subsample,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ImageCodec {
+    /// Let Ghostscript choose Flate or JPEG per image.
+    #[default]
+    Auto,
+    Flate,
+    Jpeg,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageClass {
+    pub downsample: bool,
+    pub resolution: u32,
+    /// Only downsample if source ppi > resolution * threshold.
+    pub threshold: f32,
+    pub method: Downsample,
+    pub codec: ImageCodec,
+    /// JPEG QFactor (lower = higher quality). 0.15 high, 0.4 medium, 0.76 low.
+    pub qfactor: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Compression {
+    pub preset: CompressionPreset,
+    pub color: ImageClass,
+    pub gray: ImageClass,
+    pub mono: ImageClass,
+}
+
+impl Compression {
+    pub fn for_preset(p: CompressionPreset) -> Compression {
+        let class = |down: bool, res: u32, codec: ImageCodec, q: f32| ImageClass {
+            downsample: down,
+            resolution: res,
+            threshold: 1.5,
+            method: Downsample::Bicubic,
+            codec,
+            qfactor: q,
+        };
+        match p {
+            CompressionPreset::Lossless => Compression {
+                preset: p,
+                color: class(false, 300, ImageCodec::Flate, 0.15),
+                gray: class(false, 300, ImageCodec::Flate, 0.15),
+                mono: class(false, 1200, ImageCodec::Flate, 0.15),
+            },
+            CompressionPreset::Balanced | CompressionPreset::Custom => Compression {
+                preset: p,
+                color: class(true, 300, ImageCodec::Auto, 0.15),
+                gray: class(true, 300, ImageCodec::Auto, 0.15),
+                mono: class(true, 1200, ImageCodec::Flate, 0.15),
+            },
+            CompressionPreset::Small => Compression {
+                preset: p,
+                color: class(true, 150, ImageCodec::Jpeg, 0.4),
+                gray: class(true, 150, ImageCodec::Jpeg, 0.4),
+                mono: class(true, 600, ImageCodec::Flate, 0.4),
+            },
+        }
+    }
+}
+
+impl Default for Compression {
+    fn default() -> Self {
+        Self::for_preset(CompressionPreset::Balanced)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum BlackPreservation {
+    /// No K preservation requested.
+    #[default]
+    Off,
+    /// `-dKPreserve=1` (littleCMS PRESERVE_K_ONLY) for CMYK to CMYK.
+    KOnly,
+    /// `-dKPreserve=2` (PRESERVE_K_PLANE).
+    KPlane,
+}
+
+/// Reference to a profile in the local library (copied bytes are verified by hash).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IccRef {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub description: String,
+    pub color_space: String,
+    pub components: u8,
+}
+
+impl IccRef {
+    pub fn from_info(path: PathBuf, i: &IccInfo) -> IccRef {
+        IccRef {
+            path,
+            sha256: i.sha256.clone(),
+            description: i.description.clone(),
+            color_space: i.color_space.clone(),
+            components: i.components,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversionOptions {
+    pub standard: OutputStandard,
+    pub color_mode: ColorMode,
+    /// Destination/output-intent profile.
+    pub icc: Option<IccRef>,
+    pub rendering_intent: RenderingIntent,
+    pub black_point_compensation: bool,
+    pub black_preservation: BlackPreservation,
+    pub compression: Compression,
+    pub embed_all_fonts: bool,
+    pub subset_fonts: bool,
+    pub preserve_transparency: bool,
+    /// dpi used when Ghostscript must rasterise transparency to flatten.
+    pub flatten_dpi: u32,
+    pub convert_spot_colors: bool,
+    /// Maximum total area coverage in percent (e.g. 300). None = do not check.
+    pub tac_limit: Option<f32>,
+    /// Text at or below this size (pt) must be K-only when checking (printer rule).
+    pub small_text_pt: f32,
+    pub check_black_text: bool,
+    /// Preserve trim & bleed: always on for print standards; the offset is the
+    /// owner-configured bleed (inches) used ONLY to reconstruct a TrimBox when
+    /// the source has none and `reconstruct_missing_trim` is set.
+    pub preserve_trim_bleed: bool,
+    pub bleed_inches: f32,
+    pub reconstruct_missing_trim: bool,
+    /// Strict: any failed/unverified required check makes the job fail.
+    pub strict: bool,
+    /// Non-strict only: publish an output marked unverified when checks fail.
+    pub allow_unverified_output: bool,
+    pub max_effective_ppi_warn: u32,
+    pub min_effective_ppi_warn: u32,
+}
+
+impl Default for ConversionOptions {
+    fn default() -> Self {
+        ConversionOptions {
+            standard: OutputStandard::PdfX4,
+            color_mode: ColorMode::Cmyk,
+            icc: None,
+            rendering_intent: RenderingIntent::Perceptual,
+            black_point_compensation: true,
+            black_preservation: BlackPreservation::KOnly,
+            compression: Compression::default(),
+            embed_all_fonts: true,
+            subset_fonts: true,
+            preserve_transparency: true,
+            flatten_dpi: 600,
+            convert_spot_colors: false,
+            tac_limit: None,
+            small_text_pt: 12.0,
+            check_black_text: true,
+            preserve_trim_bleed: true,
+            bleed_inches: 0.125,
+            reconstruct_missing_trim: false,
+            strict: true,
+            allow_unverified_output: false,
+            max_effective_ppi_warn: 0,
+            min_effective_ppi_warn: 150,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Conflict {
+    pub field: String,
+    pub message: String,
+}
+
+fn c(field: &str, msg: impl Into<String>) -> Conflict {
+    Conflict { field: field.into(), message: msg.into() }
+}
+
+impl ConversionOptions {
+    /// Returns every incompatibility. Empty means the combination is allowed.
+    pub fn validate(&self) -> Vec<Conflict> {
+        let mut v = Vec::new();
+        let s = self.standard;
+        if s.is_x() || s.is_a() {
+            if self.icc.is_none() && s.is_x() {
+                v.push(c("icc", format!("{} requires an output-intent ICC profile. Import or choose a profile; no default printing condition is invented.", s.label())));
+            }
+            if self.color_mode == ColorMode::Preserve && s.is_x() {
+                v.push(c("colorMode", format!("{} cannot use 'preserve colours': a real conversion to the output condition is required.", s.label())));
+            }
+        }
+        match s {
+            OutputStandard::PdfX1a | OutputStandard::PdfX3 => {
+                if self.color_mode == ColorMode::Rgb {
+                    v.push(c("colorMode", format!("{} does not permit RGB output (CMYK or grayscale only).", s.label())));
+                }
+            }
+            _ => {}
+        }
+        if let Some(p) = &self.icc {
+            let need = match self.color_mode {
+                ColorMode::Cmyk => Some(4),
+                ColorMode::Rgb => Some(3),
+                ColorMode::Gray => Some(1),
+                ColorMode::Preserve => None,
+            };
+            if let Some(n) = need {
+                if p.components != n {
+                    v.push(c("icc", format!("Profile '{}' has {} components but the selected colour mode needs {}.", p.description, p.components, n)));
+                }
+            }
+        }
+        if self.preserve_transparency && !s.allows_transparency() {
+            v.push(c("preserveTransparency", format!("{} does not permit live transparency; transparency will have to be flattened. Turn off 'Preserve Transparency' to flatten explicitly.", s.label())));
+        }
+        if s.is_a() && self.color_mode == ColorMode::Gray && self.icc.is_none() {
+            v.push(c("icc", "PDF/A with grayscale output needs a gray profile."));
+        }
+        if s.is_a() && self.icc.is_none() && self.color_mode != ColorMode::Preserve {
+            v.push(c("icc", "PDF/A output needs an output-intent ICC profile matching the colour mode."));
+        }
+        if s.is_a() && self.color_mode == ColorMode::Preserve {
+            v.push(c("colorMode", "PDF/A requires device-independent or converted colour; choose RGB, CMYK or Gray with a matching profile."));
+        }
+        if (s.is_x() || s.is_a()) && !self.embed_all_fonts {
+            v.push(c("embedAllFonts", format!("{} requires all fonts to be embedded.", s.label())));
+        }
+        if self.strict && self.allow_unverified_output {
+            v.push(c("allowUnverifiedOutput", "Strict mode cannot be combined with publishing unverified output."));
+        }
+        if let Some(t) = self.tac_limit {
+            if !(100.0..=400.0).contains(&t) {
+                v.push(c("tacLimit", "Total area coverage limit must be between 100% and 400%."));
+            }
+        }
+        if self.flatten_dpi < 72 || self.flatten_dpi > 1200 {
+            v.push(c("flattenDpi", "Transparency flattening resolution must be 72-1200 dpi."));
+        }
+        for (n, k) in [("color", &self.compression.color), ("gray", &self.compression.gray), ("mono", &self.compression.mono)] {
+            if k.downsample && !(36..=2400).contains(&k.resolution) {
+                v.push(c("compression", format!("{n} image resolution must be 36-2400 ppi.")));
+            }
+            if k.threshold < 1.0 || k.threshold > 10.0 {
+                v.push(c("compression", format!("{n} downsample threshold must be 1.0-10.0.")));
+            }
+        }
+        if self.preserve_trim_bleed && self.reconstruct_missing_trim && !(0.0..=2.0).contains(&self.bleed_inches) {
+            v.push(c("bleedInches", "Bleed offset must be between 0 and 2 inches."));
+        }
+        v
+    }
+}
+
+/// Fully planned invocation (pure function of options + paths; unit tested).
+#[derive(Debug, Clone)]
+pub struct Plan {
+    pub args: Vec<OsString>,
+    pub prefix_ps: String,
+    pub prefix_name: &'static str,
+    pub effective_compat: String,
+    pub flattens: bool,
+}
+
+pub struct PlanPaths<'a> {
+    pub input: &'a Path,
+    pub output: &'a Path,
+    /// Directory (ASCII-safe temp) holding `profile.icc` and the prefix file.
+    pub job_dir: &'a Path,
+    pub prefix_file: &'a Path,
+    pub profile_copy: Option<&'a Path>,
+    pub title: &'a str,
+}
+
+fn d(name: &str, v: impl std::fmt::Display) -> OsString {
+    OsString::from(format!("-d{}={}", name, v))
+}
+fn s(name: &str, v: impl std::fmt::Display) -> OsString {
+    OsString::from(format!("-s{}={}", name, v))
+}
+
+pub fn filter_name(c: ImageCodec) -> &'static str {
+    match c {
+        ImageCodec::Auto => "/FlateEncode",
+        ImageCodec::Flate => "/FlateEncode",
+        ImageCodec::Jpeg => "/DCTEncode",
+    }
+}
+
+fn dsm(m: Downsample) -> &'static str {
+    match m {
+        Downsample::Bicubic => "/Bicubic",
+        Downsample::Average => "/Average",
+        Downsample::Subsample => "/Subsample",
+    }
+}
+
+pub fn build_plan(o: &ConversionOptions, p: &PlanPaths) -> Plan {
+    let std = o.standard;
+    let mut a: Vec<OsString> = vec![
+        "-dBATCH".into(),
+        "-dNOPAUSE".into(),
+        "-dSAFER".into(),
+        "-sDEVICE=pdfwrite".into(),
+        // geometry/orientation: never let the engine crop to another box or auto-rotate
+        "-dUseMediaBox".into(),
+        "-dAutoRotatePages=/None".into(),
+        d("DetectDuplicateImages", "true"),
+        d("EmbedAllFonts", o.embed_all_fonts),
+        d("SubsetFonts", o.subset_fonts),
+        d("MaxSubsetPct", 100),
+        d("CannotEmbedFontPolicy", if o.strict { "/Error" } else { "/Warning" }),
+    ];
+    // output file
+    let mut of = OsString::from("-sOutputFile=");
+    of.push(p.output);
+    a.push(of);
+
+    // colour
+    let strategy = match o.color_mode {
+        ColorMode::Preserve => "LeaveColorUnchanged",
+        ColorMode::Cmyk => "CMYK",
+        ColorMode::Rgb => "RGB",
+        ColorMode::Gray => "Gray",
+    };
+    a.push(s("ColorConversionStrategy", strategy));
+    if let Some(pc) = p.profile_copy {
+        let mut x = OsString::from("-sOutputICCProfile=");
+        x.push(pc);
+        a.push(x);
+        let mut perm = OsString::from("--permit-file-read=");
+        perm.push(pc);
+        a.push(perm);
+    }
+    if o.color_mode != ColorMode::Preserve {
+        a.push(d("RenderIntent", o.rendering_intent.gs_value()));
+        a.push(d("BlackPtComp", if o.black_point_compensation { 1 } else { 0 }));
+        match o.black_preservation {
+            BlackPreservation::Off => {}
+            BlackPreservation::KOnly => a.push(d("KPreserve", 1)),
+            BlackPreservation::KPlane => a.push(d("KPreserve", 2)),
+        }
+    }
+    if o.convert_spot_colors {
+        a.push(d("PreserveSeparation", "false"));
+        a.push(d("PreserveDeviceN", "false"));
+    }
+
+    // standard
+    let mut compat = "1.7".to_string();
+    match std {
+        OutputStandard::Pdf => {
+            if !o.preserve_transparency {
+                compat = "1.3".into();
+            }
+        }
+        OutputStandard::PdfX1a => {
+            a.push(d("PDFX", 1));
+            compat = "1.3".into();
+        }
+        OutputStandard::PdfX3 => {
+            a.push(d("PDFX", 3));
+            compat = "1.3".into();
+        }
+        OutputStandard::PdfX4 => {
+            a.push(d("PDFX", 4));
+            compat = "1.6".into();
+        }
+        OutputStandard::PdfA1b => {
+            a.push(d("PDFA", 1));
+            compat = "1.4".into();
+        }
+        OutputStandard::PdfA2b => {
+            a.push(d("PDFA", 2));
+            a.push(s("BlendConversionStrategy", "Simple"));
+        }
+        OutputStandard::PdfA3b => {
+            a.push(d("PDFA", 3));
+            a.push(s("BlendConversionStrategy", "Simple"));
+        }
+    }
+    if std.is_x() || std.is_a() {
+        a.push(d("PDFACompatibilityPolicy", if o.strict { 2 } else { 1 }));
+    }
+    if matches!(std, OutputStandard::Pdf) {
+        a.push(d("CompatibilityLevel", &compat));
+    }
+    let flattens = !std.allows_transparency() || (std == OutputStandard::Pdf && !o.preserve_transparency);
+    if flattens {
+        a.push(OsString::from(format!("-r{}", o.flatten_dpi)));
+    }
+
+    // images
+    let cc = &o.compression;
+    for (nm, k) in [("Color", &cc.color), ("Gray", &cc.gray), ("Mono", &cc.mono)] {
+        a.push(d(&format!("Downsample{}Images", nm), k.downsample));
+        a.push(d(&format!("{}ImageResolution", nm), k.resolution));
+        a.push(d(&format!("{}ImageDownsampleType", nm), dsm(k.method)));
+        a.push(d(&format!("{}ImageDownsampleThreshold", nm), format!("{:.2}", k.threshold)));
+        if nm != "Mono" {
+            a.push(d(&format!("AutoFilter{}Images", nm), k.codec == ImageCodec::Auto));
+        }
+        a.push(d(&format!("{}ImageFilter", nm), filter_name(k.codec)));
+    }
+
+    // prefix file + input
+    let mut perm = OsString::from("--permit-file-read=");
+    perm.push(p.prefix_file);
+    a.push(perm);
+    a.push(p.prefix_file.as_os_str().to_owned());
+    a.push("-f".into());
+    a.push(p.input.as_os_str().to_owned());
+
+    // PostScript prefix: distiller dictionaries that cannot be set on the CLI
+    let mut ps = String::from("%!PS-Adobe-3.0\n% Generated by Cindrix Converter. Do not edit.\n");
+    let q = |k: &ImageClass| format!("<< /QFactor {:.2} /Blend 1 /HSamples [1 1 1 1] /VSamples [1 1 1 1] >>", k.qfactor);
+    ps.push_str(&format!(
+        "<< /ColorImageDict {} /GrayImageDict {} >> setdistillerparams\n",
+        q(&cc.color),
+        q(&cc.gray)
+    ));
+    if o.embed_all_fonts {
+        // Ghostscript does not embed the standard-14 faces unless told to.
+        ps.push_str("<< /AlwaysEmbed [ /Helvetica /Helvetica-Bold /Helvetica-Oblique /Helvetica-BoldOblique /Times-Roman /Times-Bold /Times-Italic /Times-BoldItalic /Courier /Courier-Bold /Courier-Oblique /Courier-BoldOblique /Symbol /ZapfDingbats ] >> setdistillerparams\n");
+    }
+    let name = if std.is_x() {
+        ps.push_str(&x_def(o, p));
+        "pdfx_def.ps"
+    } else if std.is_a() {
+        ps.push_str(&a_def(o, p));
+        "pdfa_def.ps"
+    } else {
+        "prefix.ps"
+    };
+    Plan { args: a, prefix_ps: ps, prefix_name: name, effective_compat: compat, flattens }
+}
+
+fn x_def(o: &ConversionOptions, p: &PlanPaths) -> String {
+    let std = o.standard;
+    let icc = o.icc.as_ref();
+    let n = icc.map(|i| i.components).unwrap_or(4);
+    let desc = icc.map(|i| i.description.clone()).filter(|d| !d.is_empty()).unwrap_or_else(|| "custom".into());
+    let mut s = String::new();
+    s.push_str(&format!(
+        "[ /GTS_PDFXVersion {} /Title {} /Trapped /False /DOCINFO pdfmark\n",
+        ps_string(std.gts_pdfx_version().unwrap()),
+        ps_string(p.title)
+    ));
+    if let Some(pc) = p.profile_copy {
+        s.push_str("[/_objdef {icc_PDFX} /type /stream /OBJ pdfmark\n");
+        s.push_str(&format!("[{{icc_PDFX}} << /N {} >> /PUT pdfmark\n", n));
+        s.push_str(&format!("[{{icc_PDFX}} {} (r) file /PUT pdfmark\n", ps_string(&pc.to_string_lossy())));
+    }
+    s.push_str("[/_objdef {OutputIntent_PDFX} /type /dict /OBJ pdfmark\n");
+    // OutputConditionIdentifier names the user's own profile; no registered
+    // printing condition is claimed unless the owner wrote one into the profile description.
+    s.push_str(&format!(
+        "[{{OutputIntent_PDFX}} << /Type /OutputIntent /S /GTS_PDFX /OutputCondition {} /Info {} /OutputConditionIdentifier {} /RegistryName (http://www.color.org) {} >> /PUT pdfmark\n",
+        ps_string(&desc),
+        ps_string(&desc),
+        ps_string(&desc),
+        if p.profile_copy.is_some() { "/DestOutputProfile {icc_PDFX}" } else { "" }
+    ));
+    s.push_str("[{Catalog} <</OutputIntents [ {OutputIntent_PDFX} ]>> /PUT pdfmark\n");
+    s
+}
+
+fn a_def(o: &ConversionOptions, p: &PlanPaths) -> String {
+    let n = o.icc.as_ref().map(|i| i.components).unwrap_or(3);
+    let desc = o.icc.as_ref().map(|i| i.description.clone()).filter(|d| !d.is_empty()).unwrap_or_else(|| "custom".into());
+    let mut s = String::new();
+    s.push_str(&format!("[ /Title {} /DOCINFO pdfmark\n", ps_string(p.title)));
+    if let Some(pc) = p.profile_copy {
+        s.push_str("[/_objdef {icc_PDFA} /type /stream /OBJ pdfmark\n");
+        s.push_str(&format!("[{{icc_PDFA}} << /N {} >> /PUT pdfmark\n", n));
+        s.push_str(&format!("[{{icc_PDFA}} {} (r) file /PUT pdfmark\n", ps_string(&pc.to_string_lossy())));
+    }
+    s.push_str("[/_objdef {OutputIntent_PDFA} /type /dict /OBJ pdfmark\n");
+    s.push_str(&format!(
+        "[{{OutputIntent_PDFA}} << /Type /OutputIntent /S /GTS_PDFA1 /DestOutputProfile {{icc_PDFA}} /OutputConditionIdentifier {} /Info {} /RegistryName (http://www.color.org) >> /PUT pdfmark\n",
+        ps_string(&desc),
+        ps_string(&desc)
+    ));
+    s.push_str("[{Catalog} <</OutputIntents [ {OutputIntent_PDFA} ]>> /PUT pdfmark\n");
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn icc(n: u8) -> IccRef {
+        IccRef { path: "/x.icc".into(), sha256: "00".into(), description: "Test".into(), color_space: "CMYK".into(), components: n }
+    }
+
+    #[test]
+    fn x1a_rejects_rgb_and_transparency() {
+        let mut o = ConversionOptions { standard: OutputStandard::PdfX1a, color_mode: ColorMode::Rgb, icc: Some(icc(3)), ..Default::default() };
+        let v = o.validate();
+        assert!(v.iter().any(|c| c.field == "colorMode"));
+        assert!(v.iter().any(|c| c.field == "preserveTransparency"));
+        o.color_mode = ColorMode::Cmyk;
+        o.icc = Some(icc(4));
+        o.preserve_transparency = false;
+        assert!(o.validate().is_empty(), "{:?}", o.validate());
+    }
+
+    #[test]
+    fn x_requires_profile_and_matching_components() {
+        let mut o = ConversionOptions::default();
+        assert!(o.validate().iter().any(|c| c.field == "icc"));
+        o.icc = Some(icc(3));
+        assert!(o.validate().iter().any(|c| c.message.contains("components")));
+        o.icc = Some(icc(4));
+        assert!(o.validate().is_empty());
+    }
+
+    #[test]
+    fn strict_and_unverified_conflict() {
+        let o = ConversionOptions { icc: Some(icc(4)), strict: true, allow_unverified_output: true, ..Default::default() };
+        assert!(o.validate().iter().any(|c| c.field == "allowUnverifiedOutput"));
+    }
+
+    #[test]
+    fn plan_has_safe_geometry_flags_and_no_nosafer() {
+        let o = ConversionOptions { icc: Some(icc(4)), ..Default::default() };
+        let p = build_plan(
+            &o,
+            &PlanPaths {
+                input: Path::new("in (1).pdf"),
+                output: Path::new("out.pdf"),
+                job_dir: Path::new("/tmp/j"),
+                prefix_file: Path::new("/tmp/j/pdfx_def.ps"),
+                profile_copy: Some(Path::new("/tmp/j/profile.icc")),
+                title: "T (x)",
+            },
+        );
+        let s: Vec<String> = p.args.iter().map(|a| a.to_string_lossy().to_string()).collect();
+        assert!(s.contains(&"-dSAFER".to_string()));
+        assert!(!s.iter().any(|a| a.contains("NOSAFER")));
+        assert!(s.contains(&"-dUseMediaBox".to_string()));
+        assert!(s.contains(&"-dAutoRotatePages=/None".to_string()));
+        assert!(s.contains(&"-dPDFX=4".to_string()));
+        assert!(!s.iter().any(|a| a.contains("UseTrimBox") || a.contains("UseCropBox")));
+        assert!(s.last().unwrap() == "in (1).pdf");
+        assert!(p.prefix_ps.contains("GTS_PDFXVersion (PDF/X-4)"));
+        assert!(p.prefix_ps.contains("T \\(x\\)"));
+    }
+}

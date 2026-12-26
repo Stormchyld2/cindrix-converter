@@ -1,0 +1,15 @@
+/target/
+node_modules/
+/dist/
+/build/
+.svelte-kit/
+*.log
+# Bundled third-party binaries and portable builds must never be committed (owner decision).
+/ghostscript/
+/src-tauri/ghostscript/
+/src-tauri/resources/
+/portable/
+/*.zip
+/*.exe
+/*.dll
+.DS_Store

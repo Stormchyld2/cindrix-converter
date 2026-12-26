@@ -1,0 +1,728 @@
+//! Preflight checks. Every status is derived from measured values; anything
+//! that cannot be measured reliably is `CannotVerify`, never a guessed pass.
+
+use crate::analysis::{InkReport, PageCompare};
+use crate::geometry::{self, BoxDiff};
+use crate::gs::RunOutcome;
+use crate::inspect::*;
+use crate::options::*;
+use crate::presets::PrinterProfile;
+use crate::report::{Readiness, ValidatorResult};
+use crate::types::{CheckResult, CheckStatus as S};
+use std::collections::BTreeSet;
+
+fn list_pages(p: &[u32]) -> String {
+    let mut v: Vec<String> = p.iter().take(12).map(|x| x.to_string()).collect();
+    if p.len() > 12 {
+        v.push(format!("... (+{})", p.len() - 12));
+    }
+    v.join(",")
+}
+
+fn norm_font(n: &str) -> String {
+    if n.len() > 7 && n.as_bytes()[6] == b'+' { n[7..].to_string() } else { n.to_string() }
+}
+
+pub fn is_rgb_space(cs: &str) -> bool {
+    cs == "DeviceRGB" || cs.starts_with("CalRGB") || cs == "ICCBased(N=3)" || cs.starts_with("Indexed(DeviceRGB") || cs.starts_with("Indexed(ICCBased(N=3")
+}
+pub fn is_cmyk_space(cs: &str) -> bool {
+    cs == "DeviceCMYK" || cs == "ICCBased(N=4)" || cs.starts_with("Indexed(DeviceCMYK")
+}
+pub fn is_gray_space(cs: &str) -> bool {
+    cs == "DeviceGray" || cs == "ICCBased(N=1)" || cs == "CalGray" || cs.starts_with("Indexed(DeviceGray")
+}
+
+/// Checks of the source file (before conversion).
+pub fn source_checks(src: &PdfInspection, o: &ConversionOptions, printer: Option<&PrinterProfile>) -> Vec<CheckResult> {
+    let mut v = Vec::new();
+    v.push(
+        CheckResult::new("src.open", "Source parses", S::Pass, "PDF opened and page tree read")
+            .measured(format!("{} pages, PDF {}", src.page_count, src.header_version))
+            .tool("lopdf inspector"),
+    );
+    let missing_trim: Vec<u32> = src.pages.iter().filter(|p| p.trim.is_none() && p.art.is_none()).map(|p| p.index).collect();
+    if missing_trim.is_empty() {
+        v.push(CheckResult::new("src.trim", "TrimBox present on every page", S::Pass, "all pages define TrimBox/ArtBox").tool("lopdf inspector"));
+    } else {
+        let st = if o.standard.is_x() && !o.reconstruct_missing_trim { S::Fail } else { S::Warning };
+        v.push(
+            CheckResult::new(
+                "src.trim",
+                "TrimBox present on every page",
+                st,
+                if o.reconstruct_missing_trim {
+                    "TrimBox missing; will be reconstructed from the configured bleed offset (explicit owner setting)"
+                } else {
+                    "TrimBox missing; PDF/X needs TrimBox or ArtBox and no geometry is invented from nothing"
+                },
+            )
+            .measured(format!("missing on pages {}", list_pages(&missing_trim)))
+            .tool("lopdf inspector"),
+        );
+    }
+    let nonemb: Vec<&FontInfo> = src.fonts.iter().filter(|f| !f.embedded).collect();
+    if nonemb.is_empty() {
+        v.push(CheckResult::new("src.fonts", "Source fonts embedded", S::Pass, "all referenced fonts are embedded").tool("lopdf inspector"));
+    } else {
+        v.push(
+            CheckResult::new("src.fonts", "Source fonts embedded", S::Warning, "some fonts are not embedded; the engine will substitute and embed other outlines")
+                .measured(nonemb.iter().map(|f| f.name.clone()).collect::<Vec<_>>().join(", "))
+                .tool("lopdf inspector"),
+        );
+    }
+    let rgb: BTreeSet<_> = src.pages.iter().flat_map(|p| p.color_spaces.iter()).filter(|c| is_rgb_space(c)).cloned().collect();
+    let spots: BTreeSet<_> = src.pages.iter().flat_map(|p| p.spot_names.iter()).cloned().collect();
+    v.push(
+        CheckResult::new(
+            "src.color",
+            "Source colour spaces",
+            if !rgb.is_empty() && matches!(o.color_mode, ColorMode::Cmyk | ColorMode::Gray) { S::Warning } else { S::Pass },
+            "colour spaces found in content and images",
+        )
+        .measured(src.pages.iter().flat_map(|p| p.color_spaces.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(", "))
+        .evidence(if spots.is_empty() { vec![] } else { vec![format!("spot colours: {}", spots.iter().cloned().collect::<Vec<_>>().join(", "))] })
+        .optional()
+        .tool("lopdf inspector"),
+    );
+    let tp: Vec<u32> = src.pages.iter().filter(|p| p.uses_transparency()).map(|p| p.index).collect();
+    v.push(
+        CheckResult::new(
+            "src.transparency",
+            "Transparency in source",
+            if tp.is_empty() { S::Pass } else if o.standard.allows_transparency() && o.preserve_transparency { S::Pass } else { S::Warning },
+            if tp.is_empty() { "no live transparency found" } else { "pages use transparency; will be flattened if the target forbids it" },
+        )
+        .measured(if tp.is_empty() { "none".into() } else { format!("pages {}", list_pages(&tp)) })
+        .optional()
+        .tool("lopdf inspector"),
+    );
+    let annots: Vec<u32> = src.pages.iter().filter(|p| p.annot_subtypes.iter().any(|s| s != "Link")).map(|p| p.index).collect();
+    v.push(
+        CheckResult::new("src.annotations", "Annotations", if annots.is_empty() { S::Pass } else { S::Warning }, "non-link annotations (forms, comments, widgets) may be altered or dropped by conversion")
+            .measured(if annots.is_empty() { "none".into() } else { format!("pages {}", list_pages(&annots)) })
+            .optional()
+            .tool("lopdf inspector"),
+    );
+    // image resolution
+    let low: Vec<&ImageInfo> = src.images.iter().filter(|i| !i.is_mask && i.ppi_x.is_some_and(|p| p < o.min_effective_ppi_warn as f64)).collect();
+    v.push(
+        CheckResult::new(
+            "src.ppi",
+            "Effective image resolution",
+            if low.is_empty() { S::Pass } else { S::Warning },
+            format!("images below {} ppi cannot be improved by conversion", o.min_effective_ppi_warn),
+        )
+        .measured(format!("{} images, {} below threshold", src.images.len(), low.len()))
+        .evidence(low.iter().take(10).map(|i| format!("p{} {} {}x{} px = {:.0} ppi", i.page, i.name, i.width, i.height, i.ppi_x.unwrap_or(0.0))).collect())
+        .optional()
+        .tool("lopdf inspector"),
+    );
+    v.push(
+        CheckResult::new("src.marks", "Crop / registration marks", S::CannotVerify, "marks are ordinary page content; reliable automatic detection is not implemented")
+            .optional()
+            .tool("lopdf inspector"),
+    );
+    if let Some(pr) = printer {
+        v.push(CheckResult::new("src.printer", "Printer profile", S::Pass, format!("{} v{}", pr.name, pr.version)).optional());
+    }
+    v
+}
+
+pub struct OutputCtx<'a> {
+    pub opts: &'a ConversionOptions,
+    pub printer: Option<&'a PrinterProfile>,
+    pub src: &'a PdfInspection,
+    pub out: &'a PdfInspection,
+    pub geometry: &'a [BoxDiff],
+    pub geometry_notes: &'a [String],
+    pub compare: Option<&'a [PageCompare]>,
+    pub ink: Option<&'a InkReport>,
+    pub run: &'a RunOutcome,
+    pub validator: Option<&'a ValidatorResult>,
+    pub src_icc_sha: Option<&'a str>,
+    pub substitutions: &'a [(String, String)],
+}
+
+pub fn parse_substitutions(stdout_and_err: &str) -> Vec<(String, String)> {
+    let mut v = vec![];
+    for l in stdout_and_err.lines() {
+        if let Some(rest) = l.strip_prefix("Loading font ") {
+            if let Some((name, tail)) = rest.split_once(" (or substitute) from ") {
+                let base = tail.rsplit(['/', '\\']).next().unwrap_or(tail).trim();
+                v.push((name.trim().to_string(), base.to_string()));
+            }
+        }
+    }
+    v
+}
+
+const STD14_PREFIX: &[&str] = &["Helvetica", "Times", "Courier", "Symbol", "ZapfDingbats"];
+
+pub fn output_checks(c: &OutputCtx) -> Vec<CheckResult> {
+    let (o, src, out) = (c.opts, c.src, c.out);
+    let mut v = Vec::new();
+    let std = o.standard;
+    let tool = "lopdf inspector";
+
+    v.push(CheckResult::new("out.open", "Output parses", S::Pass, "output opened by independent parser").measured(format!("{} pages, PDF {}", out.page_count, out.header_version)).tool(tool));
+
+    // page count
+    v.push(if src.page_count == out.page_count {
+        CheckResult::new("out.pages", "Page count preserved", S::Pass, "same number of pages").measured(out.page_count.to_string()).expected(src.page_count.to_string()).tool(tool)
+    } else {
+        CheckResult::new("out.pages", "Page count preserved", S::Fail, "page count differs from source").measured(out.page_count.to_string()).expected(src.page_count.to_string()).tool(tool)
+    });
+
+    // geometry
+    let mut g = if c.geometry.is_empty() {
+        CheckResult::new("out.geometry", "Page boxes preserved (Media/Crop/Trim/Bleed/Art)", S::Pass, "all boxes match the source in the visual frame (origin-normalised, rotation applied)")
+            .measured(format!("{} pages compared, tolerance {} pt", src.page_count, geometry::TOLERANCE_PT))
+    } else {
+        CheckResult::new("out.geometry", "Page boxes preserved (Media/Crop/Trim/Bleed/Art)", S::Fail, "output boxes differ from source")
+            .measured(format!("{} differences", c.geometry.len()))
+            .evidence(c.geometry.iter().take(30).map(|d| d.describe()).collect())
+    };
+    g.tool = "lopdf inspector".into();
+    if !c.geometry_notes.is_empty() {
+        g.evidence.extend(c.geometry_notes.iter().take(20).cloned());
+    }
+    v.push(g);
+
+    // visual alignment
+    v.push(match c.compare {
+        None => CheckResult::new("out.visual", "Content alignment (render comparison)", S::CannotVerify, "render comparison was not run").tool("Ghostscript pgmraw render"),
+        Some(cmp) => {
+            let worst = cmp.iter().map(|p| p.mismatch).fold(0.0f64, f64::max);
+            let bad: Vec<&PageCompare> = cmp.iter().filter(|p| !p.same_size || p.mismatch > 0.05).collect();
+            let r = if bad.is_empty() {
+                CheckResult::new("out.visual", "Content alignment (render comparison)", S::Pass, format!("source and output renders agree at {} dpi (unmatched edge fraction <= 5%)", crate::analysis::COMPARE_DPI))
+            } else {
+                CheckResult::new("out.visual", "Content alignment (render comparison)", S::Fail, "rendered pages differ in size or content position")
+                    .evidence(bad.iter().take(20).map(|p| format!("p{}: mismatch {:.2}% size {:?} -> {:?}", p.page, p.mismatch * 100.0, p.src_px, p.out_px)).collect())
+            };
+            r.measured(format!("worst unmatched-edge fraction {:.3}%", worst * 100.0)).expected("<= 5.000% unmatched edges per page").tool("Ghostscript pgmraw render")
+        }
+    });
+
+    // standard identification (label only)
+    if let Some(label) = std.gts_pdfx_version() {
+        let got = out.gts_pdfx_version.clone();
+        let st = if got.as_deref() == Some(label) { S::Pass } else { S::Fail };
+        v.push(
+            CheckResult::new("out.xlabel", "PDF/X identifier present", st, "GTS_PDFXVersion in the Info dictionary. A label only: it is NOT proof of compliance.")
+                .measured(got.unwrap_or_else(|| "absent".into()))
+                .expected(label)
+                .tool(tool),
+        );
+        if let Some(maxv) = std.max_pdf_version() {
+            let ok = out.header_version.as_str() <= maxv;
+            v.push(
+                CheckResult::new("out.xversion", "PDF version limit", if ok { S::Pass } else { S::Fail }, format!("{} files are based on PDF {}", std.label(), maxv))
+                    .measured(out.header_version.clone())
+                    .expected(format!("<= {}", maxv))
+                    .tool(tool),
+            );
+        }
+        // TrimBox xor ArtBox
+        let bad: Vec<u32> = out.pages.iter().filter(|p| p.trim.is_some() == p.art.is_some()).map(|p| p.index).collect();
+        v.push(
+            CheckResult::new("out.xboxes", "TrimBox or ArtBox (exactly one)", if bad.is_empty() { S::Pass } else { S::Fail }, "PDF/X requires one of TrimBox/ArtBox per page, not both")
+                .measured(if bad.is_empty() { "ok".into() } else { format!("violations on pages {}", list_pages(&bad)) })
+                .tool(tool),
+        );
+        // Trapped
+        let tr = out.trapped.clone();
+        v.push(
+            CheckResult::new("out.xtrapped", "Trapped key", if matches!(tr.as_deref(), Some("False") | Some("True")) { S::Pass } else { S::Fail }, "PDF/X requires Trapped True or False")
+                .measured(tr.unwrap_or_else(|| "absent".into()))
+                .tool(tool),
+        );
+    }
+    if std.is_a() {
+        let want = match std {
+            OutputStandard::PdfA1b => "1",
+            OutputStandard::PdfA2b => "2",
+            _ => "3",
+        };
+        let got = out.xmp_pdfa_part.clone();
+        v.push(
+            CheckResult::new("out.alabel", "PDF/A identifier present", if got.as_deref() == Some(want) { S::Pass } else { S::Fail }, "pdfaid:part in XMP. A label only: it is NOT proof of compliance.")
+                .measured(got.unwrap_or_else(|| "absent".into()))
+                .expected(want)
+                .tool(tool),
+        );
+    }
+
+    // output intent
+    if std.is_x() || std.is_a() {
+        let want_n = match o.color_mode {
+            ColorMode::Cmyk => 4,
+            ColorMode::Rgb => 3,
+            ColorMode::Gray => 1,
+            ColorMode::Preserve => 0,
+        };
+        let oi = out.output_intents.first();
+        let r = match oi {
+            None => CheckResult::new("out.intent", "Output intent with ICC profile", S::Fail, "no OutputIntents entry in the catalog").tool(tool),
+            Some(oi) => {
+                let mut ev = vec![format!("S={} OutputConditionIdentifier={} Registry={}", oi.subtype, oi.condition_identifier, oi.registry)];
+                match (&oi.profile, &oi.profile_error) {
+                    (Some(p), _) => {
+                        let same = c.src_icc_sha.is_some_and(|s| s == p.sha256);
+                        ev.push(format!("embedded profile '{}' {} components, sha256 {}", p.description, p.components, p.sha256));
+                        let n_ok = want_n == 0 || p.components == want_n;
+                        let st = if !n_ok || !same || oi.subtype.is_empty() { S::Fail } else { S::Pass };
+                        CheckResult::new(
+                            "out.intent",
+                            "Output intent with ICC profile",
+                            st,
+                            if st == S::Pass { "embedded profile bytes are identical to the selected profile and match the colour mode" } else if !same { "embedded profile bytes differ from the selected profile" } else { "profile component count does not match the colour mode" },
+                        )
+                        .measured(format!("{} ({} components)", p.description, p.components))
+                        .expected(format!("sha256 {}", c.src_icc_sha.unwrap_or("?")))
+                        .evidence(ev)
+                        .tool(tool)
+                    }
+                    (None, Some(e)) => CheckResult::new("out.intent", "Output intent with ICC profile", S::Fail, format!("profile unreadable: {e}")).evidence(ev).tool(tool),
+                    (None, None) => CheckResult::new("out.intent", "Output intent with ICC profile", S::Fail, "output intent has no DestOutputProfile").evidence(ev).tool(tool),
+                }
+            }
+        };
+        v.push(r);
+    }
+
+    // colour
+    let spaces: BTreeSet<String> = out.pages.iter().flat_map(|p| p.color_spaces.iter().cloned()).collect();
+    let src_spaces: BTreeSet<String> = src.pages.iter().flat_map(|p| p.color_spaces.iter().cloned()).collect();
+    let offending: Vec<String> = spaces
+        .iter()
+        .filter(|s| match o.color_mode {
+            ColorMode::Cmyk => !(is_cmyk_space(s) || is_gray_space(s) || s.starts_with("Separation") || s.starts_with("DeviceN") || s.starts_with("Indexed(Device") && s.contains("CMYK") || s.as_str() == "Pattern" || s.as_str() == "ImageMask" || s.starts_with("inline")),
+            ColorMode::Gray => !(is_gray_space(s) || s.as_str() == "ImageMask" || s.as_str() == "Pattern" || s.starts_with("inline")),
+            ColorMode::Rgb => !(is_rgb_space(s) || is_gray_space(s) || s.starts_with("Separation") || s.as_str() == "Pattern" || s.as_str() == "ImageMask" || s.starts_with("inline")),
+            ColorMode::Preserve => false,
+        })
+        .cloned()
+        .collect();
+    v.push(if o.color_mode == ColorMode::Preserve {
+        CheckResult::new("out.color", "Colour spaces match selected mode", S::NotApplicable, "colours preserved by request").measured(spaces.iter().cloned().collect::<Vec<_>>().join(", ")).tool(tool)
+    } else if offending.is_empty() {
+        CheckResult::new("out.color", "Colour spaces match selected mode", S::Pass, "no content colour space outside the selected mode")
+            .measured(spaces.iter().cloned().collect::<Vec<_>>().join(", "))
+            .tool(tool)
+    } else {
+        CheckResult::new("out.color", "Colour spaces match selected mode", S::Fail, "content still uses colour spaces outside the selected mode")
+            .measured(offending.join(", "))
+            .evidence(vec![format!("source used: {}", src_spaces.iter().cloned().collect::<Vec<_>>().join(", "))])
+            .tool(tool)
+    });
+    // spot colours
+    let src_spots: BTreeSet<&String> = src.pages.iter().flat_map(|p| p.spot_names.iter()).collect();
+    let out_spots: BTreeSet<&String> = out.pages.iter().flat_map(|p| p.spot_names.iter()).collect();
+    if !src_spots.is_empty() || !out_spots.is_empty() {
+        let (st, why) = if o.convert_spot_colors {
+            if out_spots.is_empty() { (S::Pass, "spot colours converted to process as requested") } else { (S::Fail, "spot colours remain although conversion was requested") }
+        } else if out_spots.len() < src_spots.len() {
+            (S::Warning, "some spot colours no longer present (converted by the engine); verify separations")
+        } else {
+            (S::Pass, "spot colours preserved")
+        };
+        v.push(
+            CheckResult::new("out.spot", "Spot colour policy", st, why)
+                .measured(format!("source {:?} -> output {:?}", src_spots, out_spots))
+                .optional()
+                .tool(tool),
+        );
+    }
+
+    // fonts
+    let nonemb_out: Vec<&FontInfo> = out.fonts.iter().filter(|f| !f.embedded).collect();
+    let need_embed = o.embed_all_fonts || std.is_x() || std.is_a();
+    v.push(if nonemb_out.is_empty() {
+        CheckResult::new("out.fonts", "All fonts embedded", S::Pass, "every font referenced by the output is embedded").measured(format!("{} fonts", out.fonts.len())).tool(tool)
+    } else {
+        CheckResult::new("out.fonts", "All fonts embedded", if need_embed { S::Fail } else { S::Warning }, "fonts without embedded outlines remain")
+            .measured(nonemb_out.iter().map(|f| f.name.clone()).collect::<Vec<_>>().join(", "))
+            .tool(tool)
+    });
+    // substitution
+    let src_nonemb: Vec<&FontInfo> = src.fonts.iter().filter(|f| !f.embedded).collect();
+    let mut subs = vec![];
+    let mut hard = false;
+    for f in &src_nonemb {
+        if let Some((_, with)) = c.substitutions.iter().find(|(n, _)| *n == norm_font(&f.name) || *n == f.name) {
+            let metric_clone = STD14_PREFIX.iter().any(|p| f.name.starts_with(p)) && f.standard14;
+            if !metric_clone {
+                hard = true;
+            }
+            subs.push(format!("{} -> {} ({})", f.name, with, if metric_clone { "standard-14 face replaced by metric-compatible URW outline" } else { "NOT a known equivalent" }));
+        }
+    }
+    v.push(if src_nonemb.is_empty() {
+        CheckResult::new("out.subst", "No silent font substitution", S::Pass, "all source fonts were embedded; nothing to substitute").tool(tool)
+    } else if subs.is_empty() {
+        CheckResult::new("out.subst", "No silent font substitution", S::CannotVerify, "source has non-embedded fonts but the engine log named no substitution; verify visually")
+            .measured(src_nonemb.iter().map(|f| f.name.clone()).collect::<Vec<_>>().join(", "))
+            .tool("Ghostscript log + lopdf inspector")
+    } else {
+        CheckResult::new("out.subst", "No silent font substitution", if hard { S::Fail } else { S::Warning }, "non-embedded source fonts were substituted; substituted text is not the original font")
+            .evidence(subs)
+            .tool("Ghostscript log + lopdf inspector")
+    });
+
+    // transparency
+    let out_tp: Vec<u32> = out.pages.iter().filter(|p| p.uses_transparency()).map(|p| p.index).collect();
+    let src_tp: Vec<u32> = src.pages.iter().filter(|p| p.uses_transparency()).map(|p| p.index).collect();
+    let must_flat = !std.allows_transparency() || !o.preserve_transparency;
+    if must_flat {
+        v.push(
+            CheckResult::new("out.trans", "Transparency flattened", if out_tp.is_empty() { S::Pass } else { S::Fail }, "target forbids or was asked not to keep live transparency")
+                .measured(if out_tp.is_empty() { "none remaining".into() } else { format!("remains on pages {}", list_pages(&out_tp)) })
+                .tool(tool),
+        );
+        let flattened: Vec<u32> = src_tp.clone();
+        let unaffected_rast: Vec<u32> = out
+            .pages
+            .iter()
+            .filter(|p| {
+                let sp = src.pages.get(p.index as usize - 1);
+                sp.is_some_and(|sp| !sp.uses_transparency() && sp.image_count == 0 && p.image_count > 0)
+            })
+            .map(|p| p.index)
+            .collect();
+        v.push(
+            CheckResult::new(
+                "out.flatten_scope",
+                "Flattening limited to affected pages",
+                if unaffected_rast.is_empty() { S::Pass } else { S::Warning },
+                "pages without transparency should keep vector/text content",
+            )
+            .measured(format!("affected {}, unexpectedly rasterised {}", list_pages(&flattened), list_pages(&unaffected_rast)))
+            .evidence(if flattened.is_empty() { vec![] } else { vec![format!("flattened pages {} may have become images (text/vector fidelity): inspect manually", list_pages(&flattened))] })
+            .optional()
+            .tool(tool),
+        );
+    } else {
+        v.push(
+            CheckResult::new(
+                "out.trans",
+                "Transparency preserved",
+                if src_tp.iter().all(|p| out_tp.contains(p)) { S::Pass } else { S::Warning },
+                "target permits transparency and it was requested to be kept",
+            )
+            .measured(format!("source pages {} | output pages {}", list_pages(&src_tp), list_pages(&out_tp)))
+            .optional()
+            .tool(tool),
+        );
+    }
+
+    // images / ppi
+    v.push(image_check(o, src, out));
+
+    // ink coverage
+    if let Some(limit) = o.tac_limit {
+        v.push(match c.ink {
+            None => CheckResult::new("out.tac", "Total area coverage", S::CannotVerify, "ink analysis did not run").tool("Ghostscript pamcmyk32 render"),
+            Some(ink) => {
+                let st = if ink.pages_over_limit.is_empty() { S::Pass } else { S::Fail };
+                CheckResult::new("out.tac", "Total area coverage (local maximum)", st, "maximum over rendered pixels, not the page average")
+                    .measured(format!("max {:.1}% on page {}", ink.max_tac, ink.max_tac_page))
+                    .expected(format!("<= {:.0}%", limit))
+                    .evidence({
+                        let mut e = vec![ink.method.clone()];
+                        for p in ink.pages.iter().filter(|p| p.over_limit_pixels > 0).take(20) {
+                            e.push(format!("p{}: max {:.1}% at ({:.0},{:.0}) pt, {:.3}% of area above limit", p.page, p.max_tac, p.max_at_pt.0, p.max_at_pt.1, p.over_limit_pct.unwrap_or(0.0)));
+                        }
+                        e
+                    })
+                    .tool("Ghostscript pamcmyk32 render")
+            }
+        });
+    }
+
+    // black text
+    if o.check_black_text {
+        v.push(black_text_check(o, out));
+    }
+
+    // encryption
+    v.push(CheckResult::new("out.encrypt", "Not encrypted", if out.encrypted { S::Fail } else { S::Pass }, "output must not be password protected").tool(tool));
+
+    // engine log
+    let warn_lines: Vec<&str> = c.run.stderr.lines().chain(c.run.stdout.lines()).filter(|l| {
+        let l = l.to_ascii_lowercase();
+        l.contains("warning") || l.contains("error") || l.contains("not found") || l.contains("can't")
+    }).collect();
+    v.push(
+        CheckResult::new("out.engine", "Engine messages", if warn_lines.is_empty() { S::Pass } else { S::Warning }, "warnings and errors printed by Ghostscript")
+            .measured(format!("exit {:?}, {} warning/error lines", c.run.exit_code, warn_lines.len()))
+            .evidence(warn_lines.iter().take(15).map(|s| s.to_string()).collect())
+            .optional()
+            .tool("Ghostscript log"),
+    );
+
+    // printer profile
+    if let Some(p) = c.printer {
+        v.extend(printer_checks(p, o, out));
+    }
+
+    // independent validation
+    if std.is_x() || std.is_a() {
+        v.push(match c.validator {
+            Some(val) => CheckResult::new(
+                "out.independent",
+                "Independent standards validation",
+                if val.compliant { S::Pass } else { S::Fail },
+                val.summary.clone(),
+            )
+            .measured(format!("{} {} ({})", val.tool, val.version, val.flavour))
+            .optional()
+            .tool(val.tool.clone()),
+            None => CheckResult::new(
+                "out.independent",
+                "Independent standards validation",
+                S::CannotVerify,
+                format!("No independent validator is configured for {}. The identifiers and structure above are not a certification.", std.label()),
+            )
+            .optional()
+            .tool("none"),
+        });
+    }
+    v
+}
+
+fn image_check(o: &ConversionOptions, src: &PdfInspection, out: &PdfInspection) -> CheckResult {
+    let tool = "lopdf inspector";
+    if src.images_truncated || out.images_truncated {
+        return CheckResult::new("out.ppi", "Image resolution and no upsampling", S::CannotVerify, "too many images to record individually").tool(tool);
+    }
+    let class_of = |i: &ImageInfo| -> (&str, &ImageClass) {
+        if i.bpc == 1 || i.is_mask {
+            ("mono", &o.compression.mono)
+        } else if is_gray_space(&i.color_space) {
+            ("gray", &o.compression.gray)
+        } else {
+            ("color", &o.compression.color)
+        }
+    };
+    let mut ev = vec![];
+    let mut fail = false;
+    // above-target check
+    for i in out.images.iter().filter(|i| i.color_space != "inline") {
+        let (nm, cls) = class_of(i);
+        if let Some(p) = i.ppi_x {
+            if cls.downsample && p > cls.resolution as f64 * cls.threshold as f64 + 1.0 {
+                fail = true;
+                ev.push(format!("p{} {} {} ppi exceeds {} target {} x threshold {}", i.page, i.name, p.round(), nm, cls.resolution, cls.threshold));
+            }
+        }
+    }
+    // upsampling: match by page and order among images of the same page
+    let mut up = 0;
+    for pg in 1..=src.page_count {
+        let a: Vec<&ImageInfo> = src.images.iter().filter(|i| i.page == pg).collect();
+        let b: Vec<&ImageInfo> = out.images.iter().filter(|i| i.page == pg).collect();
+        if a.len() == b.len() {
+            for (x, y) in a.iter().zip(b.iter()) {
+                if let (Some(px), Some(py)) = (x.ppi_x, y.ppi_x) {
+                    if py > px * 1.02 + 1.0 {
+                        up += 1;
+                        ev.push(format!("p{} {}: {:.0} -> {:.0} ppi (upsampled)", pg, x.name, px, py));
+                    }
+                }
+            }
+        } else if !a.is_empty() || !b.is_empty() {
+            ev.push(format!("p{}: image count {} -> {} (page rasterised or images merged); per-image comparison skipped", pg, a.len(), b.len()));
+        }
+    }
+    let st = if fail || up > 0 { S::Fail } else { S::Pass };
+    CheckResult::new("out.ppi", "Image resolution and no upsampling", st, "output images respect the downsampling targets and are never upsampled")
+        .measured(format!("{} source images, {} output images, {} upsampled", src.images.len(), out.images.len(), up))
+        .evidence(ev)
+        .tool(tool)
+}
+
+fn black_text_check(o: &ConversionOptions, out: &PdfInspection) -> CheckResult {
+    let tool = "lopdf inspector (content-stream operators)";
+    let mut bad_rich = 0u32;
+    let mut bad_rgb = 0u32;
+    let mut ok = 0u32;
+    let mut unk = 0u32;
+    let mut ev = vec![];
+    let mut unscanned = false;
+    for p in &out.pages {
+        if !p.unscanned.is_empty() {
+            unscanned = true;
+        }
+        for b in &p.text_buckets {
+            if b.size > o.small_text_pt as f64 {
+                continue;
+            }
+            match b.class.as_str() {
+                CLASS_K_ONLY | CLASS_GRAY_BLACK => ok += b.count,
+                CLASS_RICH => {
+                    bad_rich += b.count;
+                    ev.push(format!("p{}: {}x rich black at {} pt", p.index, b.count, b.size));
+                }
+                CLASS_RGB_BLACK => {
+                    bad_rgb += b.count;
+                    ev.push(format!("p{}: {}x RGB black at {} pt", p.index, b.count, b.size));
+                }
+                CLASS_UNKNOWN => unk += b.count,
+                _ => {}
+            }
+        }
+    }
+    let (st, why) = if bad_rich + bad_rgb > 0 {
+        (S::Fail, "small black text is not K-only")
+    } else if unk > 0 || unscanned {
+        (S::CannotVerify, "some small text uses colour spaces or content that cannot be classified (ICC/separation/pattern/unparsed)")
+    } else {
+        (S::Pass, "all small text drawn with text operators is K-only (or DeviceGray black)")
+    };
+    ev.push("Limit: text converted to outlines/images or drawn in patterns cannot be classified.".into());
+    CheckResult::new("out.blacktext", format!("Small black text is K-only (<= {} pt)", o.small_text_pt).as_str(), st, why)
+        .measured(format!("K-only {} runs, rich {}, RGB {}, unclassified {}", ok, bad_rich, bad_rgb, unk))
+        .evidence(ev)
+        .tool(tool)
+}
+
+fn printer_checks(p: &PrinterProfile, o: &ConversionOptions, out: &PdfInspection) -> Vec<CheckResult> {
+    let mut v = vec![];
+    let tool = format!("printer profile {} v{} (not a printer approval)", p.id, p.version);
+    let allowed = p.allowed_standards.contains(&o.standard);
+    v.push(
+        CheckResult::new("prn.standard", "Printer: output standard allowed", if allowed { S::Pass } else { S::Fail }, format!("{} accepts: {}", p.printer, p.allowed_standards.iter().map(|s| s.label()).collect::<Vec<_>>().join(", ")))
+            .measured(o.standard.label())
+            .tool(tool.clone()),
+    );
+    if !p.allowed_color_modes.contains(&o.color_mode) {
+        v.push(CheckResult::new("prn.color", "Printer: colour mode allowed", S::Fail, "colour mode not accepted by this profile").measured(format!("{:?}", o.color_mode)).tool(tool.clone()));
+    }
+    if let Some(b) = p.bleed_outer_in {
+        let need = b as f64 * 72.0 - geometry::TOLERANCE_PT - 0.01;
+        let mut bad = vec![];
+        let mut cannot = false;
+        for pg in &out.pages {
+            let (Some(t), Some(bl)) = (pg.trim, pg.bleed) else {
+                cannot = true;
+                continue;
+            };
+            let left = t[0] - bl[0];
+            let right = bl[2] - t[2];
+            let bottom = t[1] - bl[1];
+            let top = bl[3] - t[3];
+            // Interiors: odd pages (1-based, left-to-right) bind on the left.
+            let (outer_l, outer_r) = if p.product == crate::presets::Product::Interior && p.bleed_binding_in.is_some() {
+                if pg.index % 2 == 1 { (false, true) } else { (true, false) }
+            } else {
+                (true, true)
+            };
+            let mut edges = vec![("top", top), ("bottom", bottom)];
+            if outer_l {
+                edges.push(("left", left));
+            }
+            if outer_r {
+                edges.push(("right", right));
+            }
+            for (n, e) in edges {
+                if e < need {
+                    bad.push(format!("p{} {} bleed {:.2} pt < {:.2} pt", pg.index, n, e, b as f64 * 72.0));
+                }
+            }
+        }
+        v.push(if !bad.is_empty() {
+            CheckResult::new("prn.bleed", "Printer: bleed", S::Fail, format!("required {} in on outside/top/bottom edges", b)).evidence(bad.into_iter().take(20).collect()).tool(tool.clone())
+        } else if cannot {
+            CheckResult::new("prn.bleed", "Printer: bleed", S::CannotVerify, "TrimBox or BleedBox missing on some pages; bleed cannot be measured").tool(tool.clone())
+        } else {
+            CheckResult::new("prn.bleed", "Printer: bleed", S::Pass, format!("{} in bleed present on outside/top/bottom edges (odd pages bind left)", b)).tool(tool.clone())
+        });
+    }
+    if let Some((w, h)) = p.trim_size_in {
+        let bad: Vec<String> = out
+            .pages
+            .iter()
+            .filter_map(|pg| {
+                let t = pg.trim?;
+                let (tw, th) = ((t[2] - t[0]) / 72.0, (t[3] - t[1]) / 72.0);
+                ((tw - w as f64).abs() > 0.01 || (th - h as f64).abs() > 0.01).then(|| format!("p{} trim {:.3}x{:.3} in", pg.index, tw, th))
+            })
+            .collect();
+        v.push(if bad.is_empty() {
+            CheckResult::new("prn.trim", "Printer: trim size", S::Pass, format!("{}x{} in", w, h)).tool(tool.clone())
+        } else {
+            CheckResult::new("prn.trim", "Printer: trim size", S::Fail, "trim size differs").evidence(bad.into_iter().take(20).collect()).tool(tool.clone())
+        });
+    }
+    // ppi minima
+    let mut low = vec![];
+    for i in out.images.iter().filter(|i| i.color_space != "inline") {
+        let (min, cls) = if i.bpc == 1 || i.is_mask { (p.min_ppi_mono, "mono") } else if is_gray_space(&i.color_space) { (p.min_ppi_gray, "gray") } else { (p.min_ppi_color, "color") };
+        if let (Some(m), Some(ppi)) = (min, i.ppi_x) {
+            if ppi + 1.0 < m as f64 {
+                low.push(format!("p{} {} {} {:.0} ppi < {}", i.page, i.name, cls, ppi, m));
+            }
+        }
+        if let (Some(mx), Some(ppi)) = (p.max_ppi, i.ppi_x) {
+            if ppi > mx as f64 * 1.02 {
+                low.push(format!("p{} {} {:.0} ppi > recommended maximum {}", i.page, i.name, ppi, mx));
+            }
+        }
+    }
+    if p.min_ppi_color.is_some() || p.min_ppi_gray.is_some() || p.min_ppi_mono.is_some() {
+        v.push(if low.is_empty() {
+            CheckResult::new("prn.ppi", "Printer: image resolution", S::Pass, "all images within the printer's resolution limits").tool(tool.clone())
+        } else {
+            CheckResult::new("prn.ppi", "Printer: image resolution", S::Fail, "images outside the printer's resolution limits (conversion cannot add detail)").evidence(low.into_iter().take(25).collect()).tool(tool.clone())
+        });
+    }
+    if p.forbid_encryption {
+        v.push(CheckResult::new("prn.security", "Printer: no password/security", if out.encrypted { S::Fail } else { S::Pass }, "no encryption").tool(tool.clone()));
+    }
+    if p.forbid_marks {
+        v.push(CheckResult::new("prn.marks", "Printer: no crop/registration marks", S::CannotVerify, "automatic mark detection is not implemented; inspect the preview").tool(tool.clone()));
+    }
+    if p.forbid_spot_colors {
+        let spots: BTreeSet<&String> = out.pages.iter().flat_map(|pg| pg.spot_names.iter()).collect();
+        v.push(CheckResult::new("prn.spot", "Printer: no spot colours", if spots.is_empty() { S::Pass } else { S::Fail }, "spot colours are converted by the printer").measured(format!("{:?}", spots)).tool(tool.clone()));
+    }
+    for u in &p.unautomatable {
+        v.push(CheckResult::new("prn.manual", "Printer: manual requirement", S::CannotVerify, u.clone()).optional().tool(tool.clone()));
+    }
+    v
+}
+
+/// Readiness from final checks (see report::Readiness).
+pub fn readiness(checks: &[CheckResult], std: OutputStandard) -> Readiness {
+    let mut unverified = false;
+    for c in checks {
+        match c.status {
+            S::Fail if c.required => return Readiness::NotReady,
+            S::Fail => return Readiness::NotReady, // an informational check that fails still blocks readiness
+            S::CannotVerify if c.required => unverified = true,
+            _ => {}
+        }
+    }
+    // independent validation must have passed for a standard to be called verified
+    if std.is_x() || std.is_a() {
+        let indep = checks.iter().find(|c| c.id == "out.independent");
+        if indep.is_none_or(|c| c.status != S::Pass) {
+            unverified = true;
+        }
+    }
+    // manual printer items are information, but any printer cannot-verify means a human must still look
+    if checks.iter().any(|c| c.id.starts_with("prn.") && c.status == S::CannotVerify) {
+        unverified = true;
+    }
+    if unverified { Readiness::Unverified } else { Readiness::Verified }
+}
+
+/// Strict gating: which checks block publication of the output.
+pub fn blocking(checks: &[CheckResult], strict: bool) -> Vec<&CheckResult> {
+    checks
+        .iter()
+        .filter(|c| c.status == S::Fail && !c.id.starts_with("prn.manual") || strict && c.required && c.status == S::CannotVerify && !c.id.starts_with("prn."))
+        .collect()
+}

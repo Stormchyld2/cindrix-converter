@@ -1,0 +1,313 @@
+//! Printer / destination profiles. Built-in profiles are SOURCE-BACKED SNAPSHOTS
+//! of the printers' published guides (see `sources`, `verified_on`); they are not
+//! printer approvals and the printers can change their requirements at any time.
+//! Users can duplicate and edit profiles; built-ins stay read-only.
+
+use crate::options::{ColorMode, ConversionOptions, OutputStandard};
+use serde::{Deserialize, Serialize};
+
+pub const PRESET_SCHEMA: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Source {
+    pub title: String,
+    pub url: String,
+    pub verified_on: String,
+    /// "full" (page read on verified_on), "partial" (only some fields confirmed).
+    pub coverage: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Product {
+    Interior,
+    Cover,
+    Any,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PrinterProfile {
+    pub id: String,
+    pub name: String,
+    pub printer: String,
+    pub product: Product,
+    pub color_kind: String, // "color" | "grayscale" | "any"
+    pub version: u32,
+    pub builtin: bool,
+    pub sources: Vec<Source>,
+    pub allowed_standards: Vec<OutputStandard>,
+    pub recommended_standard: OutputStandard,
+    pub allowed_color_modes: Vec<ColorMode>,
+    /// Name of the ICC condition the printer specifies. The profile file itself is
+    /// NOT bundled: the owner supplies it.
+    pub icc_hint: Option<String>,
+    /// Required bleed in inches on outer/top/bottom edges.
+    pub bleed_outer_in: Option<f32>,
+    /// Required bleed on the binding edge (interiors only). Some(0.0) = none.
+    pub bleed_binding_in: Option<f32>,
+    pub min_ppi_color: Option<u32>,
+    pub min_ppi_gray: Option<u32>,
+    pub min_ppi_mono: Option<u32>,
+    pub max_ppi: Option<u32>,
+    pub tac_limit: Option<f32>,
+    pub small_text_k_only_pt: Option<f32>,
+    pub embed_fonts: bool,
+    pub flatten_transparency: bool,
+    pub forbid_marks: bool,
+    pub forbid_encryption: bool,
+    pub forbid_spot_colors: bool,
+    /// Optional exact trim size in inches (w, h) the owner wants enforced.
+    pub trim_size_in: Option<(f32, f32)>,
+    pub notes: Vec<String>,
+    /// Requirements that cannot be verified automatically (reported as "cannot verify").
+    pub unautomatable: Vec<String>,
+}
+
+impl PrinterProfile {
+    /// Options this profile implies (caller keeps ICC choice, strictness, naming).
+    pub fn apply_to(&self, o: &mut ConversionOptions) {
+        o.standard = self.recommended_standard;
+        o.color_mode = if self.allowed_color_modes.contains(&ColorMode::Cmyk) && self.color_kind != "grayscale" {
+            ColorMode::Cmyk
+        } else {
+            *self.allowed_color_modes.first().unwrap_or(&ColorMode::Cmyk)
+        };
+        if self.color_kind == "grayscale" {
+            o.color_mode = ColorMode::Gray;
+        }
+        o.embed_all_fonts = self.embed_fonts;
+        o.preserve_transparency = !self.flatten_transparency && o.standard.allows_transparency();
+        o.tac_limit = self.tac_limit;
+        o.check_black_text = self.small_text_k_only_pt.is_some();
+        if let Some(p) = self.small_text_k_only_pt {
+            o.small_text_pt = p;
+        }
+        o.convert_spot_colors = self.forbid_spot_colors;
+        if let Some(r) = self.min_ppi_color {
+            o.min_effective_ppi_warn = r;
+        }
+        o.preserve_trim_bleed = true;
+        if let Some(b) = self.bleed_outer_in {
+            o.bleed_inches = b;
+        }
+    }
+}
+
+fn src(title: &str, url: &str, on: &str, cov: &str) -> Source {
+    Source { title: title.into(), url: url.into(), verified_on: on.into(), coverage: cov.into() }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn base(id: &str, name: &str, printer: &str, product: Product, kind: &str, sources: Vec<Source>) -> PrinterProfile {
+    PrinterProfile {
+        id: id.into(),
+        name: name.into(),
+        printer: printer.into(),
+        product,
+        color_kind: kind.into(),
+        version: 1,
+        builtin: true,
+        sources,
+        allowed_standards: vec![OutputStandard::Pdf],
+        recommended_standard: OutputStandard::Pdf,
+        allowed_color_modes: vec![ColorMode::Cmyk, ColorMode::Gray, ColorMode::Rgb, ColorMode::Preserve],
+        icc_hint: None,
+        bleed_outer_in: None,
+        bleed_binding_in: None,
+        min_ppi_color: None,
+        min_ppi_gray: None,
+        min_ppi_mono: None,
+        max_ppi: None,
+        tac_limit: None,
+        small_text_k_only_pt: None,
+        embed_fonts: true,
+        flatten_transparency: false,
+        forbid_marks: false,
+        forbid_encryption: true,
+        forbid_spot_colors: false,
+        trim_size_in: None,
+        notes: vec![],
+        unautomatable: vec![],
+    }
+}
+
+pub fn builtin() -> Vec<PrinterProfile> {
+    let dtrpg_src = vec![src(
+        "DriveThru Partners: Quick Specifications for Print Books",
+        "https://help.drivethrupartners.com/hc/en-us/articles/12780800178583-Quick-Specifications-for-Print-Books",
+        "2026-12-26",
+        "full",
+    )];
+    let ingram_src = vec![src("IngramSpark File Creation Guide", "https://www.ingramspark.com/hubfs/downloads/file-creation-guide.pdf", "2026-12-26", "full")];
+    let kdp_src = vec![
+        src("Amazon KDP: Set trim size, bleed, and margins", "https://kdp.amazon.com/en_US/help/topic/G201857950", "2026-12-26", "full"),
+        src("Amazon KDP: Format a manuscript", "https://kdp.amazon.com/en_US/help/topic/G202145060", "2026-12-26", "not re-read (guide pages from research baseline)"),
+    ];
+    let lulu_src = vec![src("Lulu Book Creation Guide", "https://assets.lulu.com/media/guides/en/lulu-book-creation-guide.pdf", "2026-12-26", "full")];
+    let mixam_src = vec![
+        src("Mixam file setup", "https://mixam.com/support/filesetup", "2026-12-26", "partial"),
+        src("Mixam file upload guide", "https://mixam.com/support/file-upload-guide", "2026-12-26", "not retrievable on this date; PDF/X-4 and CMYK taken from the research baseline (docs/GHOSTSCRIPT-RESEARCH.md)"),
+    ];
+    let x13 = vec![OutputStandard::PdfX1a, OutputStandard::PdfX3];
+    let mut v = Vec::new();
+
+    // DriveThruRPG / Lightning Source
+    for (id, name, product, kind) in [
+        ("dtrpg-interior-color", "DriveThruRPG / Lightning Source - Interior (color)", Product::Interior, "color"),
+        ("dtrpg-interior-bw", "DriveThruRPG / Lightning Source - Interior (B&W)", Product::Interior, "grayscale"),
+        ("dtrpg-cover", "DriveThruRPG / Lightning Source - Cover", Product::Cover, "color"),
+    ] {
+        let mut p = base(id, name, "DriveThruRPG / Lightning Source", product, kind, dtrpg_src.clone());
+        p.allowed_standards = x13.clone();
+        p.recommended_standard = OutputStandard::PdfX1a;
+        p.allowed_color_modes = if kind == "grayscale" { vec![ColorMode::Gray] } else { vec![ColorMode::Cmyk] };
+        p.icc_hint = Some("CGATS21_CRPC1.icc (printer-specified; supply your own copy)".into());
+        p.bleed_outer_in = Some(0.125);
+        p.bleed_binding_in = if product == Product::Interior { Some(0.0) } else { None };
+        p.min_ppi_color = Some(300);
+        p.min_ppi_gray = Some(300);
+        p.min_ppi_mono = Some(600);
+        p.tac_limit = Some(240.0);
+        p.small_text_k_only_pt = Some(24.0);
+        p.flatten_transparency = true;
+        p.forbid_marks = product == Product::Interior;
+        p.forbid_spot_colors = true;
+        p.notes.push("Text 24 pt or below should be 100% K only; rich black 60/40/40/100 suggested for large black.".into());
+        if product == Product::Cover {
+            p.notes.push("Covers must be built from the printer's Template Generator; template marks must stay.".into());
+            p.unautomatable.push("Cover template geometry, spine width, barcode box and template crop marks".into());
+        } else {
+            p.unautomatable.push("Page count versus cover template; 0.5 in text safety margins; line-art vs continuous-tone image typing".into());
+        }
+        v.push(p);
+    }
+
+    // IngramSpark
+    for (id, name, product, kind) in [
+        ("ingram-interior-color", "IngramSpark - Interior (color)", Product::Interior, "color"),
+        ("ingram-interior-bw", "IngramSpark - Interior (B&W)", Product::Interior, "grayscale"),
+        ("ingram-cover", "IngramSpark - Cover", Product::Cover, "color"),
+    ] {
+        let mut p = base(id, name, "IngramSpark", product, kind, ingram_src.clone());
+        p.allowed_standards = x13.clone();
+        p.recommended_standard = OutputStandard::PdfX1a;
+        p.allowed_color_modes = if kind == "grayscale" { vec![ColorMode::Gray] } else { vec![ColorMode::Cmyk] };
+        p.bleed_outer_in = Some(0.125);
+        p.bleed_binding_in = if product == Product::Interior { Some(0.0) } else { None };
+        p.min_ppi_color = Some(300);
+        p.min_ppi_gray = Some(300);
+        p.min_ppi_mono = Some(600);
+        p.tac_limit = Some(240.0);
+        p.small_text_k_only_pt = Some(24.0);
+        p.forbid_marks = product == Product::Interior;
+        p.forbid_spot_colors = true;
+        p.notes.push("Guide: keep total ink at or under 240%; confirm applicability for your stock/product before relying on the threshold.".into());
+        p.notes.push("Images under 72 ppi are rejected; cover images under 200 ppi may be rejected.".into());
+        if product == Product::Cover {
+            p.unautomatable.push("Cover template (board/spine/fold formulas), simplex/duplex page structure".into());
+        } else {
+            p.unautomatable.push("Single-page (non-spread) layout intent, even page count, installed ICC profiles in interior".into());
+        }
+        v.push(p);
+    }
+
+    // Amazon KDP
+    for (id, name, product) in [("kdp-interior", "Amazon KDP - Interior (with bleed)", Product::Interior), ("kdp-cover", "Amazon KDP - Cover", Product::Cover)] {
+        let mut p = base(id, name, "Amazon KDP", product, "any", kdp_src.clone());
+        p.allowed_standards = vec![OutputStandard::Pdf, OutputStandard::PdfX1a, OutputStandard::PdfX3, OutputStandard::PdfX4];
+        p.recommended_standard = OutputStandard::Pdf;
+        p.bleed_outer_in = Some(0.125);
+        p.min_ppi_color = Some(300);
+        p.min_ppi_gray = Some(300);
+        p.min_ppi_mono = Some(300);
+        p.max_ppi = Some(600);
+        p.flatten_transparency = true;
+        p.forbid_marks = true;
+        p.notes.push("KDP states no PDF/X or colour-profile requirement in the pages read; this profile does not force CMYK.".into());
+        p.notes.push("Bleed PDF: page 0.125 in wider and 0.25 in taller than trim. Maximum upload 650 MB, spreads not accepted for interiors.".into());
+        p.unautomatable.push("Margins by page count, cover calculator dimensions, minimum 7 pt font size".into());
+        v.push(p);
+    }
+
+    // Lulu
+    for (id, name, product) in [("lulu-interior", "Lulu - Interior", Product::Interior), ("lulu-cover", "Lulu - Cover", Product::Cover)] {
+        let mut p = base(id, name, "Lulu", product, "any", lulu_src.clone());
+        p.allowed_standards = vec![OutputStandard::Pdf, OutputStandard::PdfX1a, OutputStandard::PdfX3, OutputStandard::PdfX4];
+        p.recommended_standard = OutputStandard::Pdf;
+        p.icc_hint = Some("sRGB IEC61966-2.1 (RGB) or Coated GRACoL 2006 (CMYK); one colour space throughout".into());
+        p.bleed_outer_in = Some(0.125);
+        p.min_ppi_color = Some(300);
+        p.min_ppi_gray = Some(300);
+        p.min_ppi_mono = Some(300);
+        p.max_ppi = Some(600);
+        p.tac_limit = Some(270.0);
+        p.flatten_transparency = true;
+        p.forbid_marks = true;
+        p.notes.push("Guide: total area coverage should not exceed 270%.".into());
+        if product == Product::Cover {
+            p.unautomatable.push("Spine width and cover template geometry".into());
+        } else {
+            p.unautomatable.push("Gutter margins by page count, 0.5 in safety margin, gamma of grayscale images".into());
+        }
+        v.push(p);
+    }
+
+    // Mixam
+    for (id, name, product) in [("mixam-interior", "Mixam - Interior", Product::Interior), ("mixam-cover", "Mixam - Cover", Product::Cover)] {
+        let mut p = base(id, name, "Mixam", product, "color", mixam_src.clone());
+        p.allowed_standards = vec![OutputStandard::PdfX4, OutputStandard::PdfX1a, OutputStandard::PdfX3, OutputStandard::Pdf];
+        p.recommended_standard = OutputStandard::PdfX4;
+        p.allowed_color_modes = vec![ColorMode::Cmyk, ColorMode::Gray];
+        p.bleed_outer_in = Some(0.125);
+        p.notes.push("Mixam's setup page asks for 'bleed marks On' while the research baseline says no crop marks; marks are therefore not enforced and are reported as cannot-verify.".into());
+        p.notes.push("PDF/X-4 and CMYK are recommendations taken from the research baseline; product-specific hardcover/interior geometry must be confirmed.".into());
+        p.unautomatable.push("Marks policy, product-specific geometry, spine and finishing files".into());
+        v.push(p);
+    }
+
+    // Generic
+    let mut g = base("generic-x4", "Generic - PDF/X-4 CMYK", "Generic / Custom", Product::Any, "color", vec![]);
+    g.allowed_standards = vec![OutputStandard::PdfX4, OutputStandard::PdfX3, OutputStandard::PdfX1a, OutputStandard::Pdf];
+    g.recommended_standard = OutputStandard::PdfX4;
+    g.notes.push("No printer requirements: only the selected standard's structural checks apply.".into());
+    v.push(g);
+    let mut g = base("generic-x1a", "Generic - PDF/X-1a CMYK", "Generic / Custom", Product::Any, "color", vec![]);
+    g.allowed_standards = vec![OutputStandard::PdfX1a, OutputStandard::PdfX3];
+    g.recommended_standard = OutputStandard::PdfX1a;
+    g.flatten_transparency = true;
+    g.allowed_color_modes = vec![ColorMode::Cmyk, ColorMode::Gray];
+    v.push(g);
+    let g = base("generic-pdf", "Generic - Standard PDF", "Generic / Custom", Product::Any, "any", vec![]);
+    v.push(g);
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn covers_all_six_printers_with_sources() {
+        let v = builtin();
+        for pr in ["DriveThruRPG / Lightning Source", "IngramSpark", "Amazon KDP", "Lulu", "Mixam", "Generic / Custom"] {
+            assert!(v.iter().any(|p| p.printer == pr), "missing {pr}");
+        }
+        for p in v.iter().filter(|p| p.printer != "Generic / Custom") {
+            assert!(!p.sources.is_empty(), "{} lacks sources", p.id);
+            assert!(p.sources.iter().all(|s| s.verified_on == "2026-12-26"));
+        }
+        let ids: std::collections::HashSet<_> = v.iter().map(|p| &p.id).collect();
+        assert_eq!(ids.len(), v.len());
+    }
+    #[test]
+    fn apply_sets_standard_and_tac() {
+        let p = builtin().into_iter().find(|p| p.id == "ingram-interior-bw").unwrap();
+        let mut o = ConversionOptions::default();
+        p.apply_to(&mut o);
+        assert_eq!(o.standard, OutputStandard::PdfX1a);
+        assert_eq!(o.color_mode, ColorMode::Gray);
+        assert_eq!(o.tac_limit, Some(240.0));
+        assert!(!o.preserve_transparency);
+    }
+}

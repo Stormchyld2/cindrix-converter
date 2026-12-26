@@ -1,0 +1,146 @@
+use crate::analysis::{InkReport, PageCompare};
+use crate::geometry::BoxDiff;
+use crate::inspect::PdfInspection;
+use crate::options::ConversionOptions;
+use crate::types::{CheckResult, CheckStatus};
+use serde::{Deserialize, Serialize};
+
+pub const REPORT_SCHEMA: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum JobStatus {
+    Succeeded,
+    SucceededWithWarnings,
+    Failed,
+    Canceled,
+}
+
+/// Separate from conversion success (R06): what can honestly be said about print readiness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Readiness {
+    /// At least one required check failed.
+    NotReady,
+    /// All measurable required checks passed, but at least one required check
+    /// (typically independent standards validation) could not be verified.
+    Unverified,
+    /// Every required check passed, including independent validation.
+    Verified,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolInfo {
+    pub app: String,
+    pub ghostscript: String,
+    pub ghostscript_origin: String,
+    pub ghostscript_tested_version: bool,
+    pub inspector: String,
+    pub platform: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidatorResult {
+    pub tool: String,
+    pub version: String,
+    pub flavour: String,
+    pub compliant: bool,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversionReport {
+    pub schema: u32,
+    pub job_id: String,
+    pub started_at: String,
+    pub elapsed_ms: u64,
+    pub tool: ToolInfo,
+    pub source_path: String,
+    pub source_size: u64,
+    pub source_sha256_before: String,
+    pub source_sha256_after: String,
+    pub source_unchanged: bool,
+    pub output_path: Option<String>,
+    pub output_size: Option<u64>,
+    pub output_sha256: Option<String>,
+    pub options: ConversionOptions,
+    pub printer_profile: Option<(String, u32)>,
+    pub status: JobStatus,
+    pub readiness: Readiness,
+    pub status_reason: String,
+    /// True when the published file is a diagnostic output that failed checks.
+    pub marked_unverified: bool,
+    pub source_checks: Vec<CheckResult>,
+    pub output_checks: Vec<CheckResult>,
+    pub geometry_repairs: Vec<String>,
+    pub geometry_remaining: Vec<BoxDiff>,
+    pub gs_args: Vec<String>,
+    pub gs_exit_code: Option<i32>,
+    pub gs_stdout_tail: String,
+    pub gs_stderr_tail: String,
+    pub ink: Option<InkReport>,
+    pub visual_compare: Option<Vec<PageCompare>>,
+    pub validator: Option<ValidatorResult>,
+    pub source_inspection: Option<PdfInspection>,
+    pub output_inspection: Option<PdfInspection>,
+    pub phase_ms: Vec<(String, u64)>,
+}
+
+impl ConversionReport {
+    pub fn count(&self, s: CheckStatus) -> usize {
+        self.source_checks.iter().chain(self.output_checks.iter()).filter(|c| c.status == s).count()
+    }
+
+    /// Human readable report (Markdown). Contains local paths: stays on this machine.
+    pub fn to_markdown(&self) -> String {
+        use std::fmt::Write;
+        let mut s = String::new();
+        let _ = writeln!(s, "# Cindrix Converter report\n");
+        let _ = writeln!(s, "- Job: `{}` started {}", self.job_id, self.started_at);
+        let _ = writeln!(s, "- Source: `{}` ({} bytes)", self.source_path, self.source_size);
+        let _ = writeln!(s, "- Output: {}", self.output_path.as_deref().map(|p| format!("`{}`", p)).unwrap_or_else(|| "none".into()));
+        let _ = writeln!(s, "- Standard requested: **{}**", self.options.standard.label());
+        let _ = writeln!(s, "- Conversion status: **{:?}**", self.status);
+        let _ = writeln!(s, "- Print readiness: **{:?}** (conversion success is not certification)", self.readiness);
+        let _ = writeln!(s, "- Reason: {}", self.status_reason);
+        let _ = writeln!(
+            s,
+            "- Source unchanged: {} (sha256 before {} / after {})",
+            self.source_unchanged, self.source_sha256_before, self.source_sha256_after
+        );
+        let _ = writeln!(
+            s,
+            "- Tools: {} | Ghostscript {} ({}) | inspector {} | {}",
+            self.tool.app, self.tool.ghostscript, self.tool.ghostscript_origin, self.tool.inspector, self.tool.platform
+        );
+        if self.marked_unverified {
+            let _ = writeln!(s, "\n> **UNVERIFIED DIAGNOSTIC OUTPUT - not print-ready.**");
+        }
+        for (title, list) in [("Source preflight", &self.source_checks), ("Output preflight", &self.output_checks)] {
+            let _ = writeln!(s, "\n## {}\n\n| Status | Check | Reason | Measured | Expected |\n|---|---|---|---|---|", title);
+            for c in list {
+                let _ = writeln!(
+                    s,
+                    "| {:?}{} | {} | {} | {} | {} |",
+                    c.status,
+                    if c.required { "" } else { " (info)" },
+                    c.title,
+                    c.reason.replace('|', "/"),
+                    c.measured.clone().unwrap_or_default().replace('|', "/"),
+                    c.expected.clone().unwrap_or_default().replace('|', "/")
+                );
+            }
+        }
+        if !self.geometry_repairs.is_empty() {
+            let _ = writeln!(s, "\n## Geometry repairs applied after conversion\n");
+            for r in &self.geometry_repairs {
+                let _ = writeln!(s, "- {}", r);
+            }
+        }
+        let _ = writeln!(s, "\n## Engine\n\nExit code {:?}. Arguments:\n\n```\n{}\n```", self.gs_exit_code, self.gs_args.join(" "));
+        s
+    }
+}
