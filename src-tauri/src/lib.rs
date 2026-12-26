@@ -473,6 +473,7 @@ struct ProgressEvent {
 
 #[tauri::command]
 fn start_batch(app: AppHandle, st: State<AppState>, req: BatchRequest) -> Result<(), String> {
+    selftest_log(&format!("start_batch items={} out={}", req.items.len(), req.output_dir));
     let engine = locate_engine(&st)?;
     engine.require_ready()?;
     if req.output_dir.trim().is_empty() {
@@ -553,6 +554,7 @@ fn start_batch(app: AppHandle, st: State<AppState>, req: BatchRequest) -> Result
                 let jid = job_id.clone();
                 let iid = item_id.clone();
                 convert::run_job(&engine, &spec, &cancel_both.0, &mut |p| {
+                    selftest_log(&format!("progress {} {} {}/{}", iid, p.phase, p.page, p.total));
                     let _ = app2.emit("job-progress", ProgressEvent { item_id: iid.clone(), job_id: jid.clone(), phase: p.phase, page: p.page, total: p.total, message: p.message });
                 })
             };

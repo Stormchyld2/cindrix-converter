@@ -70,10 +70,11 @@ jobs:
           $out = "C:\Temp\out ü"; New-Item -ItemType Directory $out | Out-Null
           $res = "C:\Temp\selftest-result.json"
           $spec = @{ inputs = @("$fx\geometry_alternating.pdf", "$fx\geometry_mixed.pdf", "$fx\images.pdf");
-                     outDir = $out; icc = "$dest\ghostscript\iccprofiles\default_cmyk.icc"; result = $res } | ConvertTo-Json -Compress
+                     outDir = $out; icc = "$dest\ghostscript\iccprofiles\default_cmyk.icc"; result = $res; hold = 20000 } | ConvertTo-Json -Compress
           $env:CINDRIX_SELFTEST = $spec
           $p = Start-Process -FilePath "$dest\CindrixConverter.exe" -PassThru
-          Start-Sleep -Seconds 40
+          for ($i = 0; $i -lt 90 -and -not (Test-Path $res) -and -not $p.HasExited; $i++) { Start-Sleep -Seconds 2 }
+          Start-Sleep -Seconds 2   # the app holds its final screen (hold=20 s) so the screenshot shows the finished state
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
@@ -87,7 +88,7 @@ jobs:
           $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 70L
           $small.Save("evidence\screenshot-convert.jpg", $enc, $ep)
           "---SCREENSHOT-BASE64-BEGIN---"
-          [Convert]::ToBase64String([IO.File]::ReadAllBytes("evidence\screenshot-convert.jpg")) -split "(.{1,200})" | Where-Object { $_ }
+          ([regex]::Matches([Convert]::ToBase64String([IO.File]::ReadAllBytes("evidence\screenshot-convert.jpg")), ".{1,200}") | ForEach-Object { $_.Value })
           "---SCREENSHOT-BASE64-END---"
           $finished = $p.WaitForExit(200000)
           "--- diagnostics ---"

@@ -5,7 +5,7 @@
 import { api } from "./api";
 import { app, addPaths, refreshIcc, setColorMode } from "./state.svelte";
 
-interface Spec { inputs: string[]; outDir: string; icc?: string; result: string }
+interface Spec { inputs: string[]; outDir: string; icc?: string; result: string; hold?: number }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(fn: () => boolean, ms: number, what: string) {
   const t0 = Date.now();
@@ -24,7 +24,11 @@ export function selftestInstallErrorHook(result: string) {
 
 export async function selftestRun() {
   const steps: { step: string; ok: boolean; detail?: string }[] = [];
-  const rec = (step: string, ok: boolean, detail?: string) => steps.push({ step, ok, detail });
+  const rec = (step: string, ok: boolean, detail?: string) => {
+    steps.push({ step, ok, detail });
+    if (spec) api.selftestResult(spec.result + ".progress", JSON.stringify(steps, null, 1)).catch(() => {});
+  };
+  const mark = (m: string) => { if (spec) api.selftestResult(spec.result + ".mark", m).catch(() => {}); };
   let spec: Spec | null = null;
   try {
     spec = JSON.parse(app.info!.selftest!) as Spec;
@@ -33,8 +37,11 @@ export async function selftestRun() {
     rec("webview", true, `${app.info!.webview} on ${app.info!.platform}`);
     rec("engine", !!app.engine?.ok, app.engine?.ok ? `${app.engine.engine!.version} ${app.engine.engine!.origin} ${app.engine.engine!.exe}` : (app.engine?.error ?? "none"));
     rec("data-dir", true, app.info!.dataDir);
+    mark('if (spec.icc)');
     if (spec.icc) { const r = await api.iccImport(spec.icc); await refreshIcc(); rec("icc-import", r.components === 4, r.description); }
+    mark('await addPaths(spec.inputs);');
     await addPaths(spec.inputs);
+    mark('await until(() => app.queue.length');
     await until(() => app.queue.length === spec!.inputs.length, 15000, "queue");
     rec("queue", true, app.queue.map((x) => x.name).join(", "));
     // choose CMYK ICC for the default X-4 target if the library has one
@@ -43,7 +50,9 @@ export async function selftestRun() {
     await sleep(300);
     const btn = q<HTMLButtonElement>('[data-testid="convert"]');
     rec("convert-button-enabled", !!btn && !btn.disabled, btn?.textContent ?? "missing");
+    mark('btn!.click();');
     btn!.click();
+    mark('await until(() => app.queue.every');
     await until(() => app.queue.every((x) => ["succeeded", "warning", "failed", "canceled"].includes(x.state)), 600000, "conversion");
     for (const it of app.queue) rec("convert:" + it.name, it.state === "succeeded" || it.state === "warning", `${it.state} ${it.readiness ?? ""} ${it.message}`);
     await sleep(300);
@@ -79,6 +88,6 @@ export async function selftestRun() {
   const ok = steps.every((s) => s.ok);
   const out = JSON.stringify({ ok, steps, ua: navigator.userAgent, time: new Date().toISOString() }, null, 2);
   try { if (spec) await api.selftestResult(spec.result, out); } catch { /* reported by absence */ }
-  await sleep(2500); // leave time for an external screenshot
+  await sleep(spec?.hold ?? 2500); // leave time for an external screenshot
   await api.exit();
 }
