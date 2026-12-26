@@ -53,7 +53,9 @@ export async function selftestRun() {
     mark('btn!.click();');
     btn!.click();
     mark('await until(() => app.queue.every');
-    await until(() => app.queue.every((x) => ["succeeded", "warning", "failed", "canceled"].includes(x.state)), 600000, "conversion");
+    await until(() => app.queue.every((x) => ["succeeded", "warning", "failed", "canceled"].includes(x.state)), 240000, "conversion").catch((e) => {
+      rec("conversion-wait", false, `${e}; states=${app.queue.map((x) => x.state + ":" + x.message).join(" | ")}; toasts=${app.toasts.map((t) => t.text).join(" | ")}; conflicts=${app.conflicts.map((c) => c.message).join(" | ")}; running=${app.running}`);
+    });
     for (const it of app.queue) rec("convert:" + it.name, it.state === "succeeded" || it.state === "warning", `${it.state} ${it.readiness ?? ""} ${it.message}`);
     await sleep(300);
     rec("chips-rendered", document.querySelectorAll(".qrow .chip").length === app.queue.length, Array.from(document.querySelectorAll(".qrow .chip")).map((e) => e.textContent).join(" | "));
