@@ -2,25 +2,35 @@
   import FontTable from "./FontTable.svelte";
   import { api, saveAs } from "../lib/api";
   import { app, toast, errText } from "../lib/state.svelte";
-  import type { Report } from "../lib/types";
-  import { bytes, ms, jobText, readinessText, fmtBox } from "../lib/format";
+  import type { Report, ReportView } from "../lib/types";
+  import { jobText, readinessText, fmtBox } from "../lib/format";
   import ChecksList from "./ChecksList.svelte";
+  import InkSummary from "./InkSummary.svelte";
   let report = $state<Report | null>(null);
+  let view = $state<ReportView | null>(null);
   let err = $state("");
   $effect(() => {
     const id = app.reportJobId;
-    if (id) api.report(id).then((r) => (report = r)).catch((e) => (err = errText(e)));
+    if (id) {
+      report = null; view = null; err = "";
+      api.report(id).then((r) => (report = r)).catch((e) => (err = errText(e)));
+      api.reportView(id).then((v) => (view = v)).catch(() => {});
+    }
   });
-  async function exp(fmt: "json" | "md") {
+  async function exp(fmt: "json" | "md" | "pdf") {
     if (!report) return;
     const p = await saveAs(`report-${report.jobId}.${fmt}`, fmt);
     if (!p) return;
     try { await api.exportReport(report.jobId, fmt, p); toast("info", "Report saved."); } catch (e) { toast("error", errText(e)); }
   }
+  const v = $derived(view?.verdict);
+  const lines = (n: number) => view?.sections[n - 1]?.[1] ?? [];
+  const kindLabel: Record<string, string> = { trimReconstructed: "reconstructed", boxRestored: "restored", geometrySet: "set from your geometry", artBoxRemoved: "removed", colorConverted: "converted" };
 </script>
 <div class="modal-bg" role="dialog" aria-modal="true" aria-label="Conversion report">
   <div class="modal">
     <header>Conversion report <span style="flex:1"></span>
+      <button onclick={() => exp("pdf")} disabled={!report} data-testid="report-pdf">Save as PDF</button>
       <button onclick={() => exp("md")} disabled={!report}>Export Markdown</button>
       <button onclick={() => exp("json")} disabled={!report}>Export JSON</button>
       <button onclick={() => (app.reportJobId = null)}>Close</button></header>
@@ -28,24 +38,50 @@
       {#if err}<p class="err">{err}</p>
       {:else if !report}Loading…
       {:else}
-        <div class="card">
-          <h4>{jobText[report.status]}</h4>
-          <p>{report.statusReason}</p>
-          <p><b>{readinessText[report.readiness]}</b>{#if report.markedUnverified} · output file is marked -UNVERIFIED{/if}</p>
-          <p class="hint">A Ghostscript exit code or a PDF/X label is not standards compliance. “Verified” requires an independent validator.</p>
-        </div>
-        <div class="grid2">
-          <div class="card mono">Source: {report.sourcePath}<br />{bytes(report.sourceSize)} · SHA-256 {report.sourceSha256Before.slice(0, 16)}… · unchanged after job: <b>{report.sourceUnchanged ? "yes" : "NO"}</b></div>
-          <div class="card mono">Output: {report.outputPath ?? "(none)"}<br />{bytes(report.outputSize)} · {report.outputSha256?.slice(0, 16) ?? ""}…<br />Time {ms(report.elapsedMs)} · Ghostscript {report.tool.ghostscript} ({report.tool.ghostscriptOrigin}) · exit {report.gsExitCode ?? "–"}</div>
-        </div>
-        {#if report.geometryRepairs.length}<div class="card"><h4>Trim/bleed box restoration</h4><ul>{#each report.geometryRepairs as r}<li class="mono">{r}</li>{/each}</ul></div>{/if}
-        {#if report.geometryRemaining.length}<div class="card"><h4 class="err">Remaining box differences</h4>
-          <table><tbody>{#each report.geometryRemaining as d}<tr><td>p{d.page}</td><td>{d.name}</td><td class="mono">{fmtBox(d.expected)} → {fmtBox(d.actual)}</td></tr>{/each}</tbody></table></div>{/if}
-        {#if report.fonts?.length}<div class="card"><h4>Fonts</h4><FontTable fonts={report.fonts} /></div>{/if}
-        <div class="card"><h4>Source checks</h4><ChecksList checks={report.sourceChecks} /></div>
-        <div class="card"><h4>Output checks</h4><ChecksList checks={report.outputChecks} /></div>
-        {#if report.ink}<div class="card"><h4>Ink coverage ({report.ink.method})</h4>Max {report.ink.maxTac.toFixed(0)}% on page {report.ink.maxTacPage}{#if report.ink.limit} · limit {report.ink.limit}% · pages over: {report.ink.pagesOverLimit.join(", ") || "none"}{/if}</div>{/if}
-        <div class="card"><h4>Ghostscript command (arguments)</h4><pre>{report.gsArgs.join("\n")}</pre>{#if report.gsStderrTail}<pre>{report.gsStderrTail}</pre>{/if}</div>
+        <details open data-testid="report-sec-1"><summary><b>1. Outcome</b> <span class="hint">{jobText[report.status]} · {readinessText[report.readiness]}</span></summary>
+          <div class="card">
+            <p>{report.statusReason}</p>
+            {#if v}<p><b>{v.statement}</b></p>
+              <div class="row" data-testid="verdict">
+                <span class="chip {v.conversionCompleted ? 'pass' : 'fail'}">conversion {v.conversionCompleted ? "completed" : "not completed"}</span>
+                <span class="chip {v.measuredChecksPassed ? 'pass' : 'fail'}">measured checks {v.measuredChecksPassed ? "passed" : "not all passed"}</span>
+                <span class="chip {v.unverifiedCompliance ? 'warn' : 'pass'}">compliance {v.unverifiedCompliance ? "unverified" : "n/a or verified"}</span>
+                <span class="chip {v.independentlyVerified ? 'pass' : 'cannotVerify'}">{v.independentlyVerified ? "independently verified" : "not independently verified"}</span>
+                {#if v.requiredChecksFailed}<span class="chip fail">{v.requiredChecksFailed} required check(s) failed</span>{/if}
+              </div>{/if}
+            {#if report.markedUnverified}<p class="err">The published file is marked -UNVERIFIED: it is a diagnostic output, not print-ready.</p>{/if}
+            <p class="hint">A Ghostscript exit code or a PDF/X label is not standards compliance. “Verified” requires an independent validator.</p>
+          </div></details>
+        <details open data-testid="report-sec-2"><summary><b>2. Source and output</b></summary>
+          <div class="card mono">{#each lines(2) as l}<div>{l}</div>{/each}</div></details>
+        <details data-testid="report-sec-3"><summary><b>3. Settings used</b></summary>
+          <div class="card">{#each lines(3) as l}<div>{l}</div>{/each}</div></details>
+        <details open data-testid="report-sec-4"><summary><b>4. Original source findings</b></summary>
+          <div class="card"><ChecksList checks={report.sourceChecks} /></div></details>
+        <details data-testid="report-sec-5"><summary><b>5. Planned corrections</b> <span class="hint">{report.plannedCorrections?.length ?? 0} item(s)</span></summary>
+          <div class="card">{#each report.plannedCorrections ?? [] as r}<div><span class="chip">{r.category}</span> <b>{r.title}</b><div class="hint">{r.finding}</div></div>{:else}<div class="hint">None planned.</div>{/each}</div></details>
+        <details open data-testid="report-sec-6"><summary><b>6. Applied corrections</b></summary>
+          <div class="card">
+            {#each report.appliedCorrections ?? [] as a}<div class="remedy"><span class="chip pass">{kindLabel[a.kind] ?? "applied"}</span><div><b>{a.title}</b> <span class="hint">pages {a.pageRanges}</span><div class="why">{a.detail}</div></div></div>{/each}
+            {#each report.geometryRepairs as r}<div class="mono hint">{r}</div>{/each}
+            {#if report.geometryRemaining.length}<h4 class="err">Remaining box differences</h4>
+              <table><tbody>{#each report.geometryRemaining as d}<tr><td>p{d.page}</td><td>{d.name}</td><td class="mono">{fmtBox(d.expected)} → {fmtBox(d.actual)}</td></tr>{/each}</tbody></table>{/if}
+            {#if !(report.appliedCorrections?.length || report.geometryRepairs.length || report.geometryRemaining.length)}<div class="hint">No corrections were applied.</div>{/if}
+          </div></details>
+        <details open data-testid="report-sec-7"><summary><b>7. Output findings</b></summary>
+          <div class="card"><ChecksList checks={report.outputChecks} /></div></details>
+        <details data-testid="report-sec-8"><summary><b>8. Independent validation</b></summary>
+          <div class="card">{#each lines(8) as l}<div>{l}</div>{/each}</div></details>
+        <details data-testid="report-sec-9"><summary><b>9. Fonts, colour and ink</b></summary>
+          <div class="card">
+            {#if report.fonts?.length}<FontTable fonts={report.fonts} />{:else}<div class="hint">No fonts recorded.</div>{/if}
+            {#if report.ink}<InkSummary ink={report.ink} path={report.outputPath ?? report.sourcePath} />{:else}<div class="hint">Ink coverage was not measured.</div>{/if}
+          </div></details>
+        <details data-testid="report-sec-10"><summary><b>10. Engine log and warnings</b> <span class="hint">{report.engineMessages?.length ?? 0} message(s) · exit {report.gsExitCode ?? "–"}</span></summary>
+          <div class="card">
+            {#each report.engineMessages ?? [] as m}<div class={m.level === "error" ? "err" : "mono"}>[{m.level}] {m.text}{m.count > 1 ? ` (×${m.count})` : ""}</div>{:else}<div class="hint">The engine printed no warnings or errors.</div>{/each}
+            <h4>Arguments</h4><pre>{report.gsArgs.join("\n")}</pre>{#if report.gsStderrTail}<pre>{report.gsStderrTail}</pre>{/if}
+          </div></details>
       {/if}
     </div>
   </div>

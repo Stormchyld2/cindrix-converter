@@ -18,6 +18,7 @@ pub mod quality;
 pub mod raster;
 pub mod recipes;
 pub mod report;
+pub mod reportdoc;
 pub mod storage;
 pub mod types;
 pub mod validator;

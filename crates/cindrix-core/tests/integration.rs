@@ -1212,3 +1212,63 @@ fn k_starter_recipes_resolve_validate_and_convert_with_real_engine() {
     wrong.options.standard = OutputStandard::PdfA2b;
     assert!(recipes::validate(&wrong, &lib, &printers).iter().any(|m| m.contains("does not accept")));
 }
+
+#[test]
+fn l_report_has_ten_sections_honest_verdict_and_a_printable_pdf() {
+    let g = need_gs!();
+    let e = env();
+    let r = run(g, &job(&e, &e.fx.join("geometry_alternating.pdf"), x_opts(OutputStandard::PdfX1a)));
+    assert!(r.output_path.is_some(), "{}", r.status_reason);
+    // the five distinctions are separate facts
+    let v = r.verdict();
+    assert!(v.conversion_completed && v.measured_checks_passed, "{v:?}");
+    assert!(v.unverified_compliance && !v.independently_verified, "PDF/X can never be independently verified here: {v:?}");
+    assert!(v.statement.contains("NOT been independently verified"), "{}", v.statement);
+    // plain PDF makes no standards claim
+    let rp = run(g, &job(&e, &e.fx.join("geometry_alternating.pdf"), ConversionOptions { standard: OutputStandard::Pdf, color_mode: ColorMode::Preserve, ..Default::default() }));
+    let vp = rp.verdict();
+    assert!(vp.conversion_completed && !vp.unverified_compliance, "{vp:?}");
+    // a rejected output is not a completed conversion
+    let bad = run(g, &job(&e, &e.fx.join("geometry_mixed.pdf"), x_opts(OutputStandard::PdfX4)));
+    let vb = bad.verdict();
+    assert!(!vb.conversion_completed && !vb.measured_checks_passed && bad.output_path.is_none(), "{vb:?}");
+    // ten fixed sections, in order, in the Markdown
+    let md = r.to_markdown();
+    let titles = ["1. Outcome", "2. Source and output", "3. Settings used", "4. Original source findings", "5. Planned corrections", "6. Applied corrections", "7. Output findings", "8. Independent validation", "9. Fonts, colour and ink", "10. Engine log and warnings"];
+    let mut at = 0;
+    for t in titles {
+        let i = md[at..].find(&format!("## {t}")).unwrap_or_else(|| panic!("section {t} missing or out of order"));
+        at += i;
+    }
+    assert!(md.contains("No independent validator exists in this application for PDF/X"), "validation section must say why");
+    assert!(md.contains(&r.source_sha256_before));
+    // the printable PDF opens with the independent parser, renders, and carries every section
+    let pdf = r.to_pdf();
+    let path = e.tmp.join("report.pdf");
+    std::fs::write(&path, &pdf).unwrap();
+    let insp = inspect::inspect_pdf(&path).unwrap();
+    assert!(insp.page_count >= 1);
+    let cancel = AtomicBool::new(false);
+    let png = cindrix_core::raster::render_png(g, &path, 1, 60, &cancel).unwrap();
+    assert!(png.len() > 500 && &png[1..4] == b"PNG");
+    let text = String::from_utf8_lossy(&pdf);
+    for t in titles {
+        assert!(text.contains(&format!("({t})")) || text.contains(t), "{t} not in the PDF");
+    }
+    // a long report paginates instead of overflowing: every page's text stays on the page
+    let mut long = r.clone();
+    long.gs_args = (0..400).map(|i| format!("-dArgument{i}=value")).collect();
+    let big = long.to_pdf();
+    std::fs::write(e.tmp.join("long.pdf"), &big).unwrap();
+    assert!(inspect::inspect_pdf(&e.tmp.join("long.pdf")).unwrap().page_count > insp.page_count);
+}
+
+#[test]
+fn l_engine_messages_are_collected_without_noise() {
+    let m = cindrix_core::checks::engine_messages("GPL Ghostscript 10.08.1\n   **** Warning: Fonts with Subtype = /TrueType should be embedded.\n   **** Warning: Fonts with Subtype = /TrueType should be embedded.\nLoading font Helvetica (or substitute) from /x/n019003l.pfb\nError: /undefined in foo\nProcessing pages 1 through 3.\n");
+    assert_eq!(m.len(), 3, "{m:?}");
+    assert_eq!(m[0].level, "warning");
+    assert_eq!(m[0].count, 2);
+    assert!(m.iter().any(|x| x.level == "error" && x.text.contains("/undefined")));
+    assert!(!m.iter().any(|x| x.text.contains("Processing pages")));
+}

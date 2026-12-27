@@ -29,6 +29,15 @@ pub fn page_ranges(pages: &[u32]) -> String {
 /// ranges while the complete per-page detail is kept.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct EngineMessage {
+    /// warning | error
+    pub level: String,
+    pub text: String,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FontOutcome {
     pub name: String,
     pub subtype: String,
@@ -139,6 +148,9 @@ pub struct ConversionReport {
     /// Per-font account: embedded in the source and retained, embedded by the engine, substituted, could not be embedded, prohibited.
     #[serde(default)]
     pub fonts: Vec<FontOutcome>,
+    /// Warnings/errors the engine printed (de-duplicated).
+    #[serde(default)]
+    pub engine_messages: Vec<EngineMessage>,
     pub gs_args: Vec<String>,
     pub gs_exit_code: Option<i32>,
     pub gs_stdout_tail: String,
@@ -156,53 +168,4 @@ impl ConversionReport {
         self.source_checks.iter().chain(self.output_checks.iter()).filter(|c| c.status == s).count()
     }
 
-    /// Human readable report (Markdown). Contains local paths: stays on this machine.
-    pub fn to_markdown(&self) -> String {
-        use std::fmt::Write;
-        let mut s = String::new();
-        let _ = writeln!(s, "# Cindrix Converter report\n");
-        let _ = writeln!(s, "- Job: `{}` started {}", self.job_id, self.started_at);
-        let _ = writeln!(s, "- Source: `{}` ({} bytes)", self.source_path, self.source_size);
-        let _ = writeln!(s, "- Output: {}", self.output_path.as_deref().map(|p| format!("`{}`", p)).unwrap_or_else(|| "none".into()));
-        let _ = writeln!(s, "- Standard requested: **{}**", self.options.standard.label());
-        let _ = writeln!(s, "- Conversion status: **{:?}**", self.status);
-        let _ = writeln!(s, "- Print readiness: **{:?}** (conversion success is not certification)", self.readiness);
-        let _ = writeln!(s, "- Reason: {}", self.status_reason);
-        let _ = writeln!(
-            s,
-            "- Source unchanged: {} (sha256 before {} / after {})",
-            self.source_unchanged, self.source_sha256_before, self.source_sha256_after
-        );
-        let _ = writeln!(
-            s,
-            "- Tools: {} | Ghostscript {} ({}) | inspector {} | {}",
-            self.tool.app, self.tool.ghostscript, self.tool.ghostscript_origin, self.tool.inspector, self.tool.platform
-        );
-        if self.marked_unverified {
-            let _ = writeln!(s, "\n> **UNVERIFIED DIAGNOSTIC OUTPUT - not print-ready.**");
-        }
-        for (title, list) in [("Source preflight", &self.source_checks), ("Output preflight", &self.output_checks)] {
-            let _ = writeln!(s, "\n## {}\n\n| Status | Check | Reason | Measured | Expected |\n|---|---|---|---|---|", title);
-            for c in list {
-                let _ = writeln!(
-                    s,
-                    "| {:?}{} | {} | {} | {} | {} |",
-                    c.status,
-                    if c.required { "" } else { " (info)" },
-                    c.title,
-                    c.reason.replace('|', "/"),
-                    c.measured.clone().unwrap_or_default().replace('|', "/"),
-                    c.expected.clone().unwrap_or_default().replace('|', "/")
-                );
-            }
-        }
-        if !self.geometry_repairs.is_empty() {
-            let _ = writeln!(s, "\n## Geometry repairs applied after conversion\n");
-            for r in &self.geometry_repairs {
-                let _ = writeln!(s, "- {}", r);
-            }
-        }
-        let _ = writeln!(s, "\n## Engine\n\nExit code {:?}. Arguments:\n\n```\n{}\n```", self.gs_exit_code, self.gs_args.join(" "));
-        s
-    }
 }

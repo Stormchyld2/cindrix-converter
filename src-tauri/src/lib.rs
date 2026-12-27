@@ -188,6 +188,14 @@ fn profile_requirements(profile: presets::PrinterProfile) -> Vec<presets::Requir
 }
 
 #[tauri::command]
+async fn validator_status(st: State<'_, AppState>) -> Result<cindrix_core::validator::ValidatorStatus, String> {
+    let app_dir = st.app_dir.clone();
+    let sset: AppSettings = st.store.load("settings.json", SETTINGS_SCHEMA).value;
+    let custom = (!sset.verapdf_path.trim().is_empty()).then(|| PathBuf::from(sset.verapdf_path.trim()));
+    tauri::async_runtime::spawn_blocking(move || cindrix_core::validator::status(&app_dir, custom.as_deref())).await.map_err(s)
+}
+
+#[tauri::command]
 fn quality_presets() -> QualityInfo {
     QualityInfo { profiles: cindrix_core::quality::all(), limitations: cindrix_core::quality::LIMITATIONS.to_vec() }
 }
@@ -764,9 +772,9 @@ fn start_batch(app: AppHandle, st: State<AppState>, req: BatchRequest) -> Result
     };
     let verapdf = {
         let sset: AppSettings = store.load("settings.json", SETTINGS_SCHEMA).value;
-        (!sset.verapdf_path.trim().is_empty()).then(|| PathBuf::from(sset.verapdf_path.trim()))
+        let custom = (!sset.verapdf_path.trim().is_empty()).then(|| PathBuf::from(sset.verapdf_path.trim()));
+        cindrix_core::validator::locate(&app_dir, custom.as_deref()).0
     };
-    let _ = app_dir;
     let req = Arc::new(req);
     for _ in 0..workers {
         let (queue, req, engine, app, store, printers, batch_cancel, verapdf, temp_root) =
@@ -904,8 +912,26 @@ fn get_report(st: State<AppState>, job_id: String) -> Result<ConversionReport, S
 #[tauri::command]
 fn export_report(st: State<AppState>, job_id: String, format: String, path: String) -> Result<(), String> {
     let r = get_report(st, job_id)?;
-    let data = if format == "md" { r.to_markdown().into_bytes() } else { serde_json::to_vec_pretty(&r).map_err(s)? };
+    let data = match format.as_str() {
+        "md" => r.to_markdown().into_bytes(),
+        "pdf" => r.to_pdf(),
+        _ => serde_json::to_vec_pretty(&r).map_err(s)?,
+    };
     std::fs::write(path, data).map_err(s)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReportView {
+    verdict: cindrix_core::reportdoc::Verdict,
+    sections: Vec<(String, Vec<String>)>,
+}
+
+/// The report's verdict and its ten sections, exactly as exported to Markdown and PDF.
+#[tauri::command]
+fn report_view(st: State<AppState>, job_id: String) -> Result<ReportView, String> {
+    let r = get_report(st, job_id)?;
+    Ok(ReportView { verdict: r.verdict(), sections: r.sections() })
 }
 
 fn spawn_detached(mut c: std::process::Command) -> Result<(), String> {
@@ -1100,6 +1126,7 @@ pub fn run() {
             icc_list,
             icc_bundle_report,
             quality_presets,
+            validator_status,
             list_recipes,
             save_recipe,
             delete_recipe,
@@ -1126,6 +1153,7 @@ pub fn run() {
             history_clear,
             get_report,
             export_report,
+            report_view,
             open_path,
             file_sha256,
             write_selftest_result,

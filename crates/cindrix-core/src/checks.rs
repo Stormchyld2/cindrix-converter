@@ -168,6 +168,36 @@ pub fn parse_substitutions(stdout_and_err: &str) -> Vec<(String, String)> {
     v
 }
 
+/// Warnings and errors Ghostscript printed, de-duplicated with a count, so the report can show what the engine
+/// itself complained about (a clean exit code does not mean a quiet run).
+pub fn engine_messages(stdout_and_err: &str) -> Vec<crate::report::EngineMessage> {
+    let mut order: Vec<String> = vec![];
+    let mut seen: std::collections::HashMap<String, (String, u32)> = Default::default();
+    for l in stdout_and_err.lines() {
+        let t = l.trim().trim_start_matches('*').trim();
+        let low = t.to_lowercase();
+        let level = if low.starts_with("error") || low.contains("**** error") || low.starts_with("fatal") || low.contains("unrecoverable error") {
+            "error"
+        } else if low.starts_with("warning") || l.contains("**** Warning") || low.starts_with("**** this file") || low.contains("substitut") && low.contains("font") {
+            "warning"
+        } else {
+            continue;
+        };
+        if t.starts_with("Loading font") && !low.contains("substitute") {
+            continue;
+        }
+        let key = t.to_string();
+        match seen.get_mut(&key) {
+            Some(e) => e.1 += 1,
+            None => {
+                order.push(key.clone());
+                seen.insert(key, (level.to_string(), 1));
+            }
+        }
+    }
+    order.into_iter().take(60).map(|k| { let (level, count) = seen.remove(&k).unwrap(); crate::report::EngineMessage { level, text: k, count } }).collect()
+}
+
 /// Source fonts that are not embedded and have no metric-compatible built-in equivalent: the engine can only guess.
 pub fn unknown_unembedded(src: &PdfInspection) -> Vec<&FontInfo> {
     src.fonts.iter().filter(|f| !f.embedded && !f.standard14).collect()

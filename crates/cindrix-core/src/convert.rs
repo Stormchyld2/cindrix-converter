@@ -262,6 +262,7 @@ fn fail_report(spec: &JobSpec, engine: &GsEngine, started: String, t0: Instant, 
         applied_corrections: vec![],
         geometry_remaining: vec![],
         fonts: vec![],
+        engine_messages: vec![],
         gs_args: vec![],
         gs_exit_code: None,
         gs_stdout_tail: String::new(),
@@ -698,6 +699,7 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
     report.source_unchanged = unchanged;
     report.output_checks = all_out.clone();
     report.fonts = checks::font_outcomes(&src, &out_insp, &subs);
+    report.engine_messages = checks::engine_messages(&format!("{}\n{}", outcome.stdout, outcome.stderr));
     report.geometry_remaining = diffs;
     report.ink = ink;
     report.visual_compare = cmp;

@@ -384,6 +384,7 @@ export interface Report {
   plannedCorrections: Remedy[];
   appliedCorrections: AppliedCorrection[];
   fonts: FontOutcome[];
+  engineMessages: EngineMessage[];
   validator: ValidatorResult | null;
   geometryRemaining: BoxDiff[];
   gsArgs: string[];
@@ -433,3 +434,15 @@ export interface Recipe {
   problems?: string[];
 }
 export interface RecipeList { recipes: Recipe[]; defaultId: string | null }
+
+export interface Verdict {
+  conversionCompleted: boolean;
+  measuredChecksPassed: boolean;
+  unverifiedCompliance: boolean;
+  independentlyVerified: boolean;
+  requiredChecksFailed: number;
+  requiredChecksUnverifiable: number;
+  statement: string;
+}
+export interface ReportView { verdict: Verdict; sections: [string, string[]][] }
+export interface EngineMessage { level: "warning" | "error"; text: string; count: number }
