@@ -18,7 +18,7 @@ if extra: d.update(json.loads(extra))
 print(json.dumps(d))
 PY
 )
-CINDRIX_DATA_DIR="$w/data" CINDRIX_SELFTEST="$spec" timeout 300 xvfb-run -a -s "-screen 0 1600x1000x24" "$root/target/debug/cindrix-converter" >"$w/app.log" 2>&1 || true
+CINDRIX_DATA_DIR="$w/data" CINDRIX_SELFTEST="$spec" timeout 300 xvfb-run -a -s "-screen 0 ${SCREEN:-1600x1000x24}" "$root/target/debug/cindrix-converter" >"$w/app.log" 2>&1 || true
 python3 - "$w/result.json" <<'PY'
 import json,sys
 r=json.load(open(sys.argv[1]))

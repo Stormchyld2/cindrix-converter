@@ -149,10 +149,28 @@ async function scMain(spec: Spec, rec: Rec) {
     await until(() => (q('[data-testid="convert-checks"]')?.textContent ?? "").includes("Pass"), 120000, "preflight checks").catch((e) => rec("preflight-wait", false, String(e)));
     rec("preflight-ui", (q('[data-testid="convert-checks"]')?.textContent ?? "").length > 20, (q('[data-testid="convert-checks"]')?.textContent ?? "").slice(0, 300));
   }
-  for (const id of ["preflight", "profiles", "icc", "settings", "history"] as const) {
+  for (const id of ["convert", "preflight", "profiles", "recipes", "icc", "settings", "history"] as const) {
     app.screen = id;
     await sleep(400);
     rec("screen:" + id, (document.querySelector(".main")?.textContent ?? "").length > 40, id);
+    // no horizontal page overflow and no control cut off at the right edge (small windows, display scaling)
+    const w = window.innerWidth;
+    const over = Array.from(document.querySelectorAll<HTMLElement>(".main button, .main input, .main select")).filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.right > w + 1 && !el.closest(".queue, .preview, .page, .content, table, pre, .panel, .centre, [style*='overflow']"); }).length;
+    rec("layout:" + id, document.documentElement.scrollWidth <= w + 1 && over === 0, `viewport ${w}x${window.innerHeight}, document width ${document.documentElement.scrollWidth}, controls cut off: ${over}, devicePixelRatio ${window.devicePixelRatio}`);
+  }
+  // the smallest supported window (900 px wide, see tauri.conf minWidth): emulate it by narrowing the app container
+  {
+    const root = document.querySelector<HTMLElement>(".app");
+    if (root) {
+      const old = root.style.width;
+      root.style.width = "900px"; root.style.overflow = "hidden";
+      for (const id of ["convert", "recipes", "settings"] as const) {
+        app.screen = id; await sleep(350);
+        const cut = Array.from(document.querySelectorAll<HTMLElement>(".main button, .main select, .main input")).filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.right > 901 && !el.closest(".queue, .preview, .page, .content, table, pre, .panel, .centre, [style*='overflow']"); }).map((el) => el.textContent?.trim().slice(0, 20) || el.getAttribute("aria-label") || el.tagName);
+        rec("layout-900px:" + id, root.scrollWidth <= 902 && cut.length === 0, `scrollWidth ${root.scrollWidth}, cut off: ${cut.join(", ") || "none"} (emulated)`);
+      }
+      root.style.width = old; root.style.overflow = "";
+    }
   }
   app.screen = "settings";
   await sleep(300);

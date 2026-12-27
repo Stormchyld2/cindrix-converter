@@ -1272,3 +1272,73 @@ fn l_engine_messages_are_collected_without_noise() {
     assert!(m.iter().any(|x| x.level == "error" && x.text.contains("/undefined")));
     assert!(!m.iter().any(|x| x.text.contains("Processing pages")));
 }
+
+#[test]
+fn p3_every_standard_on_every_color_fixture_is_decided_by_real_checks_and_leaves_no_debris() {
+    let g = need_gs!();
+    let e = env();
+    let (_keep, profiles) = bundled_lib();
+    let by = |id: &str| profiles.iter().find(|p| p.meta.bundled_id.as_deref() == Some(id)).unwrap().clone();
+    let cmyk = by("gracol2006-coated1");
+    let rgb = by("srgb-icc2014");
+    let gray = by("gray-gamma-22-cindrix");
+    let mut rows = vec![];
+    for fx in ["mixed_color.pdf", "geometry_alternating.pdf", "transparency.pdf", "images.pdf"] {
+        let input = e.fx.join(fx);
+        let before = icc::sha256_file(&input).unwrap();
+        for (std, mode, prof) in [
+            (OutputStandard::Pdf, ColorMode::Preserve, None),
+            (OutputStandard::Pdf, ColorMode::Cmyk, Some(&cmyk)),
+            (OutputStandard::Pdf, ColorMode::Gray, Some(&gray)),
+            (OutputStandard::PdfX1a, ColorMode::Cmyk, Some(&cmyk)),
+            (OutputStandard::PdfX3, ColorMode::Cmyk, Some(&cmyk)),
+            (OutputStandard::PdfX4, ColorMode::Cmyk, Some(&cmyk)),
+            (OutputStandard::PdfA1b, ColorMode::Rgb, Some(&rgb)),
+            (OutputStandard::PdfA2b, ColorMode::Rgb, Some(&rgb)),
+            (OutputStandard::PdfA3b, ColorMode::Rgb, Some(&rgb)),
+        ] {
+            let mut o = ConversionOptions { standard: std, color_mode: mode, icc: prof.cloned(), preserve_transparency: std.allows_transparency(), strict: false, allow_unverified_output: true, allow_font_substitution: true, ..Default::default() };
+            if std == OutputStandard::PdfA1b { o.preserve_transparency = false; }
+            let r = run(g, &job(&e, &input, o));
+            // the source is never touched
+            assert_eq!(icc::sha256_file(&input).unwrap(), before, "{fx} {std:?}");
+            // an output exists only if the published bytes are the validated bytes
+            if let Some(out) = &r.output_path {
+                assert_eq!(icc::sha256_file(Path::new(out)).unwrap(), r.output_sha256.clone().unwrap(), "{fx} {std:?}: published bytes differ from the recorded hash");
+                let insp = inspect::inspect_pdf(Path::new(out)).unwrap();
+                assert_eq!(insp.page_count, r.source_inspection.as_ref().unwrap().page_count, "{fx} {std:?}: page count");
+                if std.is_x() || std.is_a() {
+                    assert!(!insp.output_intents.is_empty(), "{fx} {std:?}: no output intent");
+                }
+            } else {
+                assert!(r.status == JobStatus::Failed && !r.status_reason.is_empty(), "{fx} {std:?}: no output but status {:?}", r.status);
+            }
+            // no incomplete temp files anywhere in the output folder
+            let debris: Vec<String> = std::fs::read_dir(&e.out).map(|d| d.flatten().map(|f| f.file_name().to_string_lossy().to_string()).filter(|n| n.contains(".tmp") || n.starts_with(".cindrix-")).collect()).unwrap_or_default();
+            assert!(debris.is_empty(), "{fx} {std:?}: {debris:?}");
+            rows.push(format!("{fx:26} {:10} {:9} -> {:?} / {:?} / {}", format!("{std:?}"), format!("{mode:?}"), r.status, r.readiness, r.output_path.is_some()));
+        }
+    }
+    eprintln!("STANDARDS MATRIX\n{}", rows.join("\n"));
+    assert_eq!(rows.len(), 36);
+}
+
+#[test]
+fn p3_a_220_page_publication_converts_completely_and_quickly() {
+    let g = need_gs!();
+    let e = env();
+    let input = fixtures::write(&e.fx, "book_220.pdf", &fixtures::book(220));
+    let t = std::time::Instant::now();
+    let (_keep, profiles) = bundled_lib();
+    let cmyk = profiles.iter().find(|p| p.meta.bundled_id.as_deref() == Some("gracol2006-coated1")).unwrap().clone();
+    let o = ConversionOptions { standard: OutputStandard::PdfX1a, color_mode: ColorMode::Cmyk, icc: Some(cmyk), preserve_transparency: false, strict: false, allow_unverified_output: true, ..Default::default() };
+    let r = run(g, &job(&e, &input, o));
+    let secs = t.elapsed().as_secs_f64();
+    assert!(r.output_path.is_some(), "{}", r.status_reason);
+    let out = r.output_inspection.as_ref().unwrap();
+    assert_eq!(out.page_count, 220);
+    assert_eq!(check(&r, "out.pages").status, S::Pass);
+    assert_eq!(check(&r, "out.geometry").status, S::Pass, "{:?}", check(&r, "out.geometry"));
+    eprintln!("220-page publication: {secs:.1} s, phases {:?}", r.phase_ms);
+    assert!(secs < 240.0, "{secs} s");
+}
