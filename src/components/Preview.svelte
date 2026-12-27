@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { api } from "../lib/api";
   import type { Inspection } from "../lib/types";
-  import { selected, errText, toast } from "../lib/state.svelte";
+  import { selected, errText, toast, app } from "../lib/state.svelte";
+  import { overlayRects } from "../lib/overlay";
   let view = $state<"original" | "converted" | "side">("original");
   let srcB = $state("");
   let page = $state(1);
@@ -18,7 +20,9 @@
   const dpi = $derived(Math.round(72 * zoom));
   let token = 0;
 
-  $effect(() => { it?.id; page = 1; if ((view === "converted" || view === "side") && !it?.outputPath) view = "original"; });
+  $effect(() => { const b = app.lightboxBack; if (b) { page = b.page; view = b.view; app.lightboxBack = null; } });
+  $effect(() => { it?.id; untrack(() => { page = 1; if ((view === "converted" || view === "side") && !it?.outputPath) view = "original"; }); });
+  $effect(() => { if ((view === "converted" || view === "side") && !it?.outputPath) view = "original"; });
   $effect(() => {
     const p = path;
     const pg = page;
@@ -35,27 +39,7 @@
       .finally(() => { if (my === token) busy = false; });
   });
   const pg = $derived(geo?.pages[page - 1]);
-  // visual-frame overlay rectangles in percent of the media box (rotation applied)
-  const rects = $derived.by(() => {
-    if (!pg) return [];
-    const m = pg.media;
-    let w = m[2] - m[0], h = m[3] - m[1];
-    const rot = ((pg.rotate % 360) + 360) % 360;
-    const map = (b: number[]) => {
-      let x0 = b[0] - m[0], y0 = b[1] - m[1], x1 = b[2] - m[0], y1 = b[3] - m[1];
-      let rw = w, rh = h;
-      for (let i = 0; i < rot / 90; i++) { // rotate clockwise by 90
-        [x0, y0, x1, y1] = [y0, rw - x1, y1, rw - x0];
-        [rw, rh] = [rh, rw];
-      }
-      return { l: (x0 / rw) * 100, t: (1 - y1 / rh) * 100, w: ((x1 - x0) / rw) * 100, h: ((y1 - y0) / rh) * 100 };
-    };
-    const out: { cls: string; s: string }[] = [];
-    for (const [cls, b] of [["trim", pg.trim], ["bleed", pg.bleed]] as const) {
-      if (b) { const r = map(b); out.push({ cls, s: `left:${r.l}%;top:${r.t}%;width:${r.w}%;height:${r.h}%` }); }
-    }
-    return out;
-  });
+  const rects = $derived(overlayRects(pg));
 </script>
 <div class="tools">
   <div class="seg">
@@ -70,6 +54,7 @@
   <span>{page} of {total || 0}</span>
   <button class="icon" aria-label="Next page" disabled={page >= total} onclick={() => page++}>›</button>
   <label class="hint"><input type="checkbox" bind:checked={overlay} /> Trim/bleed</label>
+  <button class="icon" data-testid="expand-compare" disabled={!it} onclick={() => (app.lightbox = { page, view })}>⤢ Expand</button>
 </div>
 <div class="preview" data-testid="preview">
   {#if !path}<p class="hint" style="margin:auto">Select a file in the queue to preview it.</p>

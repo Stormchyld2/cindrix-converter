@@ -252,11 +252,32 @@ export interface InkReport {
   pagesOverLimit: number[];
   method: string;
 }
+export type RemedyCategory = "automatic" | "ownerSetting" | "sourceFix" | "cannotVerify";
+export type RemedyAction = { kind: "setOption"; field: string; value: unknown; label: string } | { kind: "open"; screen: string; label: string };
+export interface Remedy {
+  checkId: string;
+  category: RemedyCategory;
+  title: string;
+  finding: string;
+  explanation: string;
+  action: RemedyAction | null;
+  previewable: boolean;
+}
+export interface AppliedCorrection {
+  kind: string;
+  title: string;
+  detail: string;
+  pages: number[];
+  pageRanges: string;
+  perPage: string[];
+}
+export interface ValidatorResult { tool: string; version: string; flavour: string; compliant: boolean; summary: string }
 export interface PreflightResult {
   inspection: Inspection;
   checks: CheckResult[];
   ink: InkReport | null;
   readiness: Readiness;
+  remedies: Remedy[];
 }
 export interface HistoryEntry {
   id: string;
@@ -299,6 +320,9 @@ export interface Report {
   sourceChecks: CheckResult[];
   outputChecks: CheckResult[];
   geometryRepairs: string[];
+  plannedCorrections: Remedy[];
+  appliedCorrections: AppliedCorrection[];
+  validator: ValidatorResult | null;
   geometryRemaining: BoxDiff[];
   gsArgs: string[];
   gsExitCode: number | null;

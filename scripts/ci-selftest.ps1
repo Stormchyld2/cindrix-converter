@@ -103,6 +103,23 @@ Run-Scenario -Name "behaviors" -TimeoutSec 600 -Spec @{
     $hit = $wins | Where-Object { $_ -match "out" -and $_ -match "behaviors" }
     Write-Host ("  explorer windows: " + ($wins -join " ; "))
     if ($hit) { Write-Host "  [PASS] open-output-folder: an Explorer window for the output folder is open: $hit" } else { Write-Host "  [INFO] open-output-folder: no Explorer window found (owner check)"; $script:summary += "open-output-folder: not observed (owner check)" }
+    # History "Show": the Explorer window must be in the file's own folder with that exact file selected
+    $target = "$($r.extra.showTarget)"
+    if ($target) {
+      $dirOfTarget = Split-Path $target -Parent
+      $match = $null; $sel = @()
+      foreach ($w in @($shell.Windows())) {
+        try {
+          $loc = [System.Uri]::new($w.LocationURL).LocalPath
+          $items = @(); try { $items = @($w.Document.SelectedItems() | ForEach-Object { $_.Path }) } catch {}
+          if ($loc -ieq $dirOfTarget -or ($loc.TrimEnd('\') -ieq $dirOfTarget.TrimEnd('\'))) { $match = $loc; $sel = $items }
+        } catch {}
+      }
+      Write-Host "  history-show target: $target ; explorer folder: $match ; selected: $($sel -join ', ')"
+      if ($match -and ($sel | Where-Object { $_ -ieq $target })) { Write-Host "  [PASS] history-show: Explorer opened the containing folder with the exact output file selected"; $script:summary += "history-show: PASS (exact folder, file selected)" }
+      elseif ($match) { Write-Host "  [FAIL] history-show: folder correct but file not selected"; $script:failures += "history-show"; $script:summary += "history-show: FAIL (file not selected)" }
+      else { Write-Host "  [FAIL] history-show: no Explorer window for $dirOfTarget"; $script:failures += "history-show"; $script:summary += "history-show: FAIL (wrong folder)" }
+    }
     Get-Process explorer -ErrorAction SilentlyContinue | Out-Null
   }
 $tempAfter = @(Get-ChildItem $env:TEMP -Filter "cindrix-*" -ErrorAction SilentlyContinue | ForEach-Object Name)

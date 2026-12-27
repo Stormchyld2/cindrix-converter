@@ -18,7 +18,7 @@
   <div class="card" style="padding:0"><table data-testid="history">
     <thead><tr><th>When</th><th>Source</th><th>Standard</th><th>Result</th><th>Output</th><th>Time</th><th></th></tr></thead>
     <tbody>
-      {#each shown as r (r.id)}<tr>
+      {#each shown as r (r.id)}<tr data-output={r.outputPath ?? ""}>
         <td>{new Date(r.startedAt).toLocaleString()}</td><td title={r.sourcePath}>{baseName(r.sourcePath)}</td><td>{r.standard}</td>
         <td><span class="chip {r.status === 'failed' || r.status === 'canceled' ? 'failed' : r.readiness}">{jobText[r.status]} · {r.readiness}</span><div class="hint">{r.message}</div></td>
         <td>{r.outputPath ? baseName(r.outputPath) : "–"}<div class="hint">{bytes(r.sourceSize)} → {bytes(r.outputSize)}</div></td><td>{ms(r.elapsedMs)}</td>

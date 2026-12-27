@@ -832,3 +832,60 @@ fn published_bytes_equal_the_validated_candidate_after_box_restoration() {
     assert!(r.validated_sha256.is_some());
     assert_eq!(r.validated_sha256, r.output_sha256, "output changed between validation and publication");
 }
+
+fn plain() -> ConversionOptions {
+    ConversionOptions { standard: OutputStandard::Pdf, color_mode: ColorMode::Preserve, ..Default::default() }
+}
+
+fn name_of(r: &ConversionReport) -> String {
+    Path::new(r.output_path.as_ref().unwrap_or_else(|| panic!("no output: {}", r.status_reason))).file_name().unwrap().to_string_lossy().to_string()
+}
+
+#[test]
+fn a03_suffix_is_normalised_and_numbering_is_sequential() {
+    let g = need_gs!();
+    let e = env();
+    let src = e.fx.join("geometry_alternating.pdf");
+    let r1 = run(g, &job(&e, &src, plain()));
+    assert_eq!(name_of(&r1), "geometry_alternating_converted.pdf");
+    let r2 = run(g, &job(&e, &src, plain()));
+    assert_eq!(name_of(&r2), "geometry_alternating_converted (2).pdf");
+    // re-converting a previous OUTPUT must not stack suffixes
+    let r3 = run(g, &job(&e, &e.out.join(name_of(&r1)), plain()));
+    assert_eq!(name_of(&r3), "geometry_alternating_converted (3).pdf");
+    let r4 = run(g, &job(&e, &e.out.join(name_of(&r2)), plain()));
+    assert_eq!(name_of(&r4), "geometry_alternating_converted (4).pdf");
+    // a custom suffix is normalised the same way and does not touch the unrelated text
+    let mut j = job(&e, &e.out.join(name_of(&r1)), plain());
+    j.naming = Naming::Suffix("-print".into());
+    let r5 = run(g, &j);
+    assert_eq!(name_of(&r5), "geometry_alternating_converted-print.pdf");
+    let mut j = job(&e, &e.out.join(name_of(&r5)), plain());
+    j.naming = Naming::Suffix("-print".into());
+    assert_eq!(name_of(&run(g, &j)), "geometry_alternating_converted-print (2).pdf");
+    // every earlier output is still present and untouched
+    assert!(e.out.join("geometry_alternating_converted.pdf").exists());
+    leftovers(&e);
+}
+
+#[test]
+fn a03_simultaneous_jobs_never_overwrite_each_other() {
+    let g = need_gs!();
+    let e = env();
+    let src = e.fx.join("geometry_alternating.pdf");
+    let specs: Vec<JobSpec> = (0..4).map(|_| job(&e, &src, plain())).collect();
+    let names: Vec<String> = std::thread::scope(|s| {
+        let hs: Vec<_> = specs.iter().map(|sp| s.spawn(move || name_of(&run(g, sp)))).collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut sorted = names.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(sorted.len(), 4, "duplicate output names: {names:?}");
+    for n in &names {
+        assert!(n == "geometry_alternating_converted.pdf" || (n.starts_with("geometry_alternating_converted (") && n.ends_with(").pdf")), "{n}");
+        assert!(!n.contains("converted_converted") && !n.contains(") ("), "{n}");
+    }
+    assert_eq!(std::fs::read_dir(&e.out).unwrap().count(), 4);
+    leftovers(&e);
+}

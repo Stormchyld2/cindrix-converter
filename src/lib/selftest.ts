@@ -54,6 +54,12 @@ export async function selftestRun() {
     rec("webview", true, `${app.info!.webview} on ${app.info!.platform}`);
     rec("engine-status", true, app.engine?.ok ? `${app.engine.engine!.version} ${app.engine.engine!.origin} ${app.engine.engine!.exe}` : `unavailable: ${app.engine?.error}`);
     rec("data-dir", true, app.info!.dataDir);
+    try {
+      const wi = await api.windowInfo();
+      extra.window = wi;
+      const win = app.info!.platform.toLowerCase().includes("windows");
+      rec("window-maximized-visible", wi.visible && !wi.minimized && (wi.maximized || !win), JSON.stringify(wi) + (win ? "" : " (non-Windows: maximize needs a window manager, only verified on Windows)"));
+    } catch (e) { rec("window-maximized-visible", false, String(e)); }
     const sc = spec.scenario ?? "main";
     if (spec.icc && sc !== "missing-engine" && sc !== "persist-check") {
       const r = await api.iccImport(spec.icc);
@@ -63,7 +69,7 @@ export async function selftestRun() {
     }
     if (sc === "main") await scMain(spec, rec);
     else if (sc === "missing-engine") await scMissing(spec, rec);
-    else if (sc === "behaviors") await scBehaviors(spec, rec);
+    else if (sc === "behaviors") await scBehaviors(spec, rec, extra);
     else if (sc === "overlay") await scOverlay(spec, rec);
     else if (sc === "book") await scBook(spec, rec, extra);
     else if (sc === "persist-write") await scPersistWrite(spec, rec);
@@ -127,7 +133,7 @@ async function scMain(spec: Spec, rec: Rec) {
     await until(() => !!q('[data-testid="preview-b"] img'), 30000, "side-by-side image").catch((e) => rec("side-by-side", false, String(e)));
     rec("side-by-side", !!q('[data-testid="preview-b"] img'), "two renderings shown");
     btnByText("Original")?.click();
-    btnByText("Run Preflight")?.click();
+    btnByText("Run source check") ?? btnByText("Re-run source check")?.click();
     await until(() => (q('[data-testid="convert-checks"]')?.textContent ?? "").includes("Pass"), 120000, "preflight checks").catch((e) => rec("preflight-wait", false, String(e)));
     rec("preflight-ui", (q('[data-testid="convert-checks"]')?.textContent ?? "").length > 20, (q('[data-testid="convert-checks"]')?.textContent ?? "").slice(0, 300));
   }
@@ -177,7 +183,7 @@ async function scMissing(spec: Spec, rec: Rec) {
 }
 
 // ---------------------------------------------------------------- behaviours
-async function scBehaviors(spec: Spec, rec: Rec) {
+async function scBehaviors(spec: Spec, rec: Rec, extra: Record<string, unknown>) {
   const src = spec.inputs![0];
   const shaBefore = await api.fileSha256(src);
   await addPaths([src]);
@@ -230,12 +236,21 @@ async function scBehaviors(spec: Spec, rec: Rec) {
   const shaAfter = await api.fileSha256(src);
   rec("source-unchanged", shaBefore === shaAfter, `${shaBefore.slice(0, 16)} -> ${shaAfter.slice(0, 16)}`);
   // open output folder (Explorer); the CI step verifies a window appeared
-  try { await api.openPath(spec.outDir!, false); rec("open-output-folder-call", true, "explorer launched"); } catch (e) { rec("open-output-folder-call", false, String(e)); }
+  { const win = app.info!.platform.toLowerCase().includes("windows"); try { await api.openPath(spec.outDir!, false); rec("open-output-folder-call", true, "explorer launched"); } catch (e) { rec("open-output-folder-call", !win, String(e) + (win ? "" : " (no file manager on this headless Linux)")); } }
   // history screen lists the conversions and exposes Report/Open actions
   app.screen = "history";
   await sleep(800);
   const rows = document.querySelectorAll('[data-testid="history"] tbody tr').length;
   rec("history-rows", rows >= 3, `${rows} rows`);
+  // History "Show" must select the exact output file in its own folder (CI inspects the real Explorer window)
+  {
+    const showBtn = [...document.querySelectorAll('[data-testid="history"] button')].find((b) => b.textContent?.trim() === "Show") as HTMLElement | undefined;
+    const target = showBtn?.closest("tr")?.getAttribute("data-output") ?? "";
+    extra.showTarget = target;
+    showBtn?.click();
+    await sleep(2500);
+    rec("history-show-clicked", !!showBtn && !!target, target);
+  }
   const repBtn = btnByText("Report", q('[data-testid="history"]') ?? document);
   repBtn?.click();
   await until(() => (q('[data-testid="report"]')?.textContent ?? "").includes("Source:"), 10000, "report modal").catch(() => {});

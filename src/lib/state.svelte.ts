@@ -20,10 +20,18 @@ export interface QueueItem {
   message: string;
   jobId?: string;
   outputPath?: string | null;
+  outputSize?: number | null;
+  elapsedMs?: number;
   readiness?: T.Readiness;
   counts?: { pass: number; fail: number; warn: number; unknown: number };
   printerId?: string | null;
+  /** Current source findings against the settings in force when they were measured. */
   preflight?: T.PreflightResult;
+  preflightKey?: string;
+  /** Full report of the last finished conversion: original source findings, applied corrections and output findings. */
+  report?: T.Report;
+  /** Settings fingerprint the report was produced with (so a later change is visibly "different settings"). */
+  reportKey?: string;
 }
 
 export interface Toast {
@@ -51,6 +59,8 @@ export const app = $state({
   preflightTarget: null as { path: string; mode: "source" | "file" } | null,
   startupWarnings: [] as string[],
   dragOver: false,
+  lightboxBack: null as { page: number; view: "original" | "converted" | "side" } | null,
+  lightbox: null as { page: number; view: "original" | "converted" | "side" } | null,
 });
 
 let nextId = 1;
@@ -67,6 +77,39 @@ export function dismissToast(id: number) {
   if (i >= 0) app.toasts.splice(i, 1);
 }
 export const errText = (e: unknown) => (typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e));
+
+/** Fingerprint of everything that changes preflight/conversion results for one queue item. */
+export function settingsKey(it?: QueueItem | null): string {
+  const s = app.settings;
+  if (!s) return "";
+  return JSON.stringify([$state.snapshot(s.options), it?.printerId ?? s.printerId]);
+}
+export const preflightStale = (it?: QueueItem | null) => !!it?.preflight && it.preflightKey !== settingsKey(it);
+
+export interface ConfigIssue {
+  message: string;
+  /** where the owner can fix it */
+  fix?: { label: string; screen?: Screen; focus?: string };
+}
+/** Everything that makes starting a conversion pointless, found BEFORE Ghostscript is launched (A06). */
+export function configIssues(): ConfigIssue[] {
+  const s = app.settings;
+  const out: ConfigIssue[] = [];
+  if (!s) return out;
+  if (app.engine && !app.engine.ok) out.push({ message: `Ghostscript engine unavailable: ${app.engine.error ?? "not found"}.`, fix: { label: "Open Settings → Engine", screen: "settings" } });
+  if (!s.outputDir.trim()) out.push({ message: "No output folder chosen.", fix: { label: "Choose output folder", focus: "outdir" } });
+  if (s.naming === "suffix" && !s.suffix.trim()) out.push({ message: "File naming is set to add a suffix, but the suffix is empty.", fix: { label: "Enter a suffix", focus: "suffix" } });
+  for (const c of app.conflicts) {
+    const icc = /icc|profile|output intent/i.test(c.field + " " + c.message);
+    out.push({ message: c.message, fix: icc ? { label: "Open ICC & Color", screen: "icc" } : { label: "Review conversion settings", focus: "std" } });
+  }
+  return out;
+}
+
+export function openPreflight(path: string, mode: "source" | "file") {
+  app.preflightTarget = { path, mode };
+  app.screen = "preflight";
+}
 
 export function selected(): QueueItem | undefined {
   return app.queue.find((q) => q.id === app.selectedId);
@@ -188,9 +231,12 @@ export async function loadAll() {
       it.state = e.status === "failed" ? "failed" : e.status === "canceled" ? "canceled" : e.status === "succeeded" ? "succeeded" : "warning";
       it.message = e.message;
       it.outputPath = e.outputPath;
+      it.outputSize = e.outputSize;
+      it.elapsedMs = e.elapsedMs;
       it.readiness = e.readiness;
       it.counts = { pass: e.pass, fail: e.fail, warn: e.warn, unknown: e.unknown };
       it.page = it.total;
+      if (e.jobId) api.report(e.jobId).then((r) => { it.report = r; it.reportKey = JSON.stringify([r.options, it.printerId ?? app.settings?.printerId]); }).catch(() => {});
     }
     if (!app.queue.some((q) => isBusy(q))) app.running = false;
   });
@@ -334,7 +380,9 @@ export async function retry(it: QueueItem) {
 
 export async function runItemPreflight(it: QueueItem, withInk = false) {
   try {
+    const key = settingsKey(it);
     it.preflight = await api.preflight(it.path, $state.snapshot(app.settings!.options) as T.Options, it.printerId ?? app.settings!.printerId, "source", withInk);
+    it.preflightKey = key;
   } catch (e) {
     toast("error", `Preflight failed: ${errText(e)}`);
   }

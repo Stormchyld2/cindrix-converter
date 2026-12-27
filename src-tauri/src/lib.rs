@@ -332,6 +332,7 @@ struct PreflightResult {
     checks: Vec<CheckResult>,
     ink: Option<analysis::InkReport>,
     readiness: Readiness,
+    remedies: Vec<cindrix_core::remedies::Remedy>,
 }
 
 fn find_printer(st: &AppState, id: &str) -> Option<PrinterProfile> {
@@ -377,7 +378,8 @@ async fn preflight(st: State<'_, AppState>, path: String, options: ConversionOpt
             ink = Some(rep);
         }
         let readiness = checks::readiness(&checks, options.standard);
-        Ok::<_, String>(PreflightResult { inspection: insp, checks, ink, readiness })
+        let remedies = cindrix_core::remedies::remedies(&checks, &options);
+        Ok::<_, String>(PreflightResult { inspection: insp, checks, ink, readiness, remedies })
     })
     .await
     .map_err(s)?
@@ -407,7 +409,7 @@ async fn page_geometry(st: State<'_, AppState>, path: String) -> Result<Arc<PdfI
 #[tauri::command]
 async fn render_preview(st: State<'_, AppState>, path: String, page: u32, dpi: u32) -> Result<String, String> {
     let engine = locate_engine(&st)?;
-    let dpi = dpi.clamp(24, 200);
+    let dpi = dpi.clamp(24, 300);
     tauri::async_runtime::spawn_blocking(move || {
         let cancel = AtomicBool::new(false);
         let png = cindrix_core::raster::render_png(&engine, Path::new(&path), page.max(1), dpi, &cancel)?;
@@ -654,17 +656,32 @@ fn spawn_detached(mut c: std::process::Command) -> Result<(), String> {
 
 /// Open a file with the default application or reveal it in the file manager.
 /// Paths come from conversion results or user selections; no shell is involved.
+/// Reveal selects the exact file in its own folder (Windows `explorer.exe /select,"<path>"`; the quoted
+/// argument must be passed raw, otherwise paths with spaces make Explorer fall back to another folder).
 #[tauri::command]
 fn open_path(path: String, reveal: bool) -> Result<(), String> {
-    let p = PathBuf::from(&path);
+    let p = PathBuf::from(cindrix_core::naming::windows_display_path(&path));
+    let p = if cfg!(windows) { p } else { PathBuf::from(&path) };
     if !p.exists() {
+        // moved or deleted: open the nearest existing folder so the user can look, and say what happened
+        if reveal {
+            let mut anc = p.parent();
+            while let Some(a) = anc {
+                if a.is_dir() {
+                    let _ = open_dir_plain(a);
+                    return Err(format!("The file no longer exists at {}. Opened the nearest existing folder instead.", p.display()));
+                }
+                anc = a.parent();
+            }
+        }
         return Err("The file or folder no longer exists.".into());
     }
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
         let mut c = std::process::Command::new("explorer.exe");
         if reveal && p.is_file() {
-            c.arg(format!("/select,{}", p.display()));
+            c.raw_arg(cindrix_core::naming::explorer_select_arg(&p.display().to_string()));
         } else {
             c.arg(&p);
         }
@@ -674,13 +691,41 @@ fn open_path(path: String, reveal: bool) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let target = if reveal && p.is_file() { p.parent().map(|x| x.to_path_buf()).unwrap_or(p.clone()) } else { p.clone() };
-        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-        spawn_detached({
-            let mut c = std::process::Command::new(opener);
-            c.arg(target);
-            c
-        })
+        open_dir_plain(&target)
     }
+}
+
+fn open_dir_plain(target: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let mut c = std::process::Command::new("explorer.exe");
+        c.arg(target);
+        spawn_detached(c)
+    }
+    #[cfg(not(windows))]
+    {
+        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        let mut c = std::process::Command::new(opener);
+        c.arg(target);
+        spawn_detached(c)
+    }
+}
+
+/// Window state for startup verification (A01).
+#[tauri::command]
+fn window_info(w: tauri::WebviewWindow) -> Result<serde_json::Value, String> {
+    let pos = w.outer_position().map_err(s)?;
+    let size = w.outer_size().map_err(s)?;
+    let mon = w.current_monitor().map_err(s)?;
+    let (mw, mh) = mon.as_ref().map(|m| (m.size().width, m.size().height)).unwrap_or((0, 0));
+    Ok(serde_json::json!({
+        "maximized": w.is_maximized().map_err(s)?,
+        "minimized": w.is_minimized().map_err(s)?,
+        "visible": w.is_visible().map_err(s)?,
+        "x": pos.x, "y": pos.y, "width": size.width, "height": size.height,
+        "monitorWidth": mw, "monitorHeight": mh,
+        "scale": w.scale_factor().map_err(s)?,
+    }))
 }
 
 #[tauri::command]
@@ -761,6 +806,17 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
+        .setup(|app| {
+            use tauri::Manager;
+            if let Some(w) = app.get_webview_window("main") {
+                // always start visible and maximized on the current monitor's work area
+                let _ = w.unminimize();
+                let _ = w.maximize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+            Ok(())
+        })
         .on_page_load(|w, payload| {
             selftest_log(&format!("page_load {:?} {}", payload.event(), payload.url()));
             let _ = w;
@@ -800,6 +856,7 @@ pub fn run() {
             apply_preset,
             save_text,
             exit_app,
+            window_info,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Cindrix Converter");

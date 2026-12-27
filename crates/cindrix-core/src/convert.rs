@@ -120,36 +120,50 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
     false
 }
 
+/// Allocation result: the chosen path plus the unnumbered base name, so publishing can continue
+/// numbering (`Base`, `Base (2)`, `Base (3)` ...) if another job takes the name first.
+pub struct Allocation {
+    pub path: PathBuf,
+    pub base: String,
+    pub number: u32,
+}
+
 /// Compute the target output path honouring naming and collision policy.
 pub fn resolve_output(spec: &JobSpec) -> Result<PathBuf> {
+    resolve_allocation(spec).map(|a| a.path)
+}
+
+pub fn resolve_allocation(spec: &JobSpec) -> Result<Allocation> {
     let stem = spec.input.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "output".into());
     let base = match &spec.naming {
-        Naming::Suffix(s) => format!("{}{}", stem, s),
+        // earlier conversions' suffixes and collision numbers are folded away, so re-converting an output
+        // yields `X_converted (2)` rather than `X_converted_converted`
+        Naming::Suffix(s) => crate::naming::output_base(&stem, s),
         Naming::Original => stem.clone(),
     };
     if base.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
         return Err("The output name contains characters that are not allowed in file names.".into());
     }
     let first = spec.output_dir.join(format!("{}.pdf", base));
-    if same_file(&first, &spec.input) {
+    if same_file(&first, &spec.input) && !(spec.collision == Collision::Number && matches!(spec.naming, Naming::Suffix(_))) {
         return Err("The output would overwrite the source file. Choose another output folder or a name suffix.".into());
     }
     if !first.exists() {
-        return Ok(first);
+        return Ok(Allocation { path: first, base, number: 1 });
     }
     match spec.collision {
         Collision::Fail => Err(format!("Output already exists: {}", first.display())),
         Collision::Overwrite => {
-            if spec.overwrite_approved { Ok(first) } else { Err("Overwriting an existing output needs explicit approval.".into()) }
+            if spec.overwrite_approved { Ok(Allocation { path: first, base, number: 1 }) } else { Err("Overwriting an existing output needs explicit approval.".into()) }
         }
         Collision::Number => {
-            for n in 2..10_000 {
-                let c = spec.output_dir.join(format!("{} ({}).pdf", base, n));
+            for n in 2..10_000u32 {
+                let c = spec.output_dir.join(format!("{}.pdf", crate::naming::numbered(&base, n)));
                 if same_file(&c, &spec.input) {
                     continue;
                 }
                 if !c.exists() {
-                    return Ok(c);
+                    return Ok(Allocation { path: c, base, number: n });
                 }
             }
             Err("Could not find a free output name.".into())
@@ -244,6 +258,8 @@ fn fail_report(spec: &JobSpec, engine: &GsEngine, started: String, t0: Instant, 
         source_checks: vec![],
         output_checks: vec![],
         geometry_repairs: vec![],
+        planned_corrections: vec![],
+        applied_corrections: vec![],
         geometry_remaining: vec![],
         gs_args: vec![],
         gs_exit_code: None,
@@ -309,7 +325,7 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
     if !spec.input.is_file() {
         return fail_report(spec, engine, started, t0, JobStatus::Failed, format!("Source file not found: {}", spec.input.display()), None);
     }
-    let target = match resolve_output(spec) {
+    let alloc = match resolve_allocation(spec) {
         Ok(t) => t,
         Err(e) => return fail_report(spec, engine, started, t0, JobStatus::Failed, e, None),
     };
@@ -343,6 +359,7 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
 
     let mut report = fail_report(spec, engine, started.clone(), t0, JobStatus::Failed, "in progress", None);
     report.source_sha256_before = sha_before.clone();
+    report.planned_corrections = crate::remedies::remedies(&src_checks, o);
     report.source_checks = src_checks;
     report.source_inspection = Some(src.clone());
 
@@ -476,6 +493,7 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
     notes.sort();
     notes.dedup();
     let mut diffs = compute_diffs(&src, &out_insp, &expected);
+    let initial_diffs = diffs.clone();
     if !diffs.is_empty() && src.page_count == out_insp.page_count && o.preserve_trim_bleed {
         let only_boxes = diffs.iter().all(|d| d.name != "Page size");
         if only_boxes {
@@ -505,6 +523,55 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
                 }
                 Err(e) => report.geometry_repairs.push(format!("box restoration failed: {e}")),
             }
+        }
+    }
+    // structured record of what was corrected (A04/L): reconstruction of a box the source never had is kept apart from
+    // restoration of an existing source box that Ghostscript dropped
+    {
+        let still: std::collections::HashSet<(u32, String)> = diffs.iter().map(|d| (d.page, d.name.clone())).collect();
+        let mut groups: std::collections::BTreeMap<(String, String), Vec<(u32, String)>> = Default::default();
+        for d in initial_diffs.iter().filter(|d| !still.contains(&(d.page, d.name.clone()))) {
+            let had = src.pages.get(d.page as usize - 1).map(|p| match d.name.as_str() {
+                "TrimBox" => p.trim.is_some(),
+                "BleedBox" => p.bleed.is_some(),
+                "ArtBox" => p.art.is_some(),
+                "CropBox" => p.crop.is_some(),
+                _ => true,
+            }).unwrap_or(true);
+            let (kind, title) = if d.expected.is_none() {
+                ("artBoxRemoved".to_string(), format!("{} removed (PDF/X allows TrimBox or ArtBox, not both)", d.name))
+            } else if had {
+                ("boxRestored".to_string(), format!("{} restored from the source (Ghostscript dropped it)", d.name))
+            } else {
+                ("trimReconstructed".to_string(), format!("{} reconstructed (the source had none)", d.name))
+            };
+            groups.entry((kind, title)).or_default().push((d.page, d.describe()));
+        }
+        for ((kind, title), items) in groups {
+            let pages: Vec<u32> = items.iter().map(|x| x.0).collect();
+            let detail = match kind.as_str() {
+                "trimReconstructed" => format!("Reconstructed from the owner-configured bleed offset of {} in (MediaBox inset). Boundary metadata only: no artwork was cropped, scaled or added.", o.bleed_inches),
+                "boxRestored" => "The box existed in the source and is written back with the source values after conversion; the final file was re-inspected.".to_string(),
+                _ => "Removed to satisfy the PDF/X rule; TrimBox is kept.".to_string(),
+            };
+            report.applied_corrections.push(crate::report::AppliedCorrection {
+                kind,
+                title,
+                detail,
+                page_ranges: crate::report::page_ranges(&pages),
+                pages,
+                per_page: items.into_iter().map(|x| x.1).collect(),
+            });
+        }
+        if !matches!(o.color_mode, ColorMode::Preserve) {
+            report.applied_corrections.push(crate::report::AppliedCorrection {
+                kind: "colorConverted".into(),
+                title: format!("Content converted to {:?}{}", o.color_mode, o.icc.as_ref().map(|i| format!(" using {}", i.description)).unwrap_or_default()),
+                detail: "Conversion by Ghostscript through the selected ICC profile; verify colours in the converted preview or a printer proof.".into(),
+                pages: vec![],
+                page_ranges: "all".into(),
+                per_page: vec![],
+            });
         }
     }
     timer.lap("geometry");
@@ -608,11 +675,8 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
 
     // publish (atomic, no clobber)
     say("publishing", total, total, "Saving output");
-    let mut final_target = target.clone();
-    if publish_marked {
-        let stem = final_target.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        final_target.set_file_name(format!("{}-UNVERIFIED.pdf", stem));
-    }
+    let pub_base = if publish_marked { format!("{}-UNVERIFIED", alloc.base) } else { alloc.base.clone() };
+    let mut final_target = spec.output_dir.join(format!("{}.pdf", crate::naming::numbered(&pub_base, alloc.number)));
     let overwrite = spec.collision == Collision::Overwrite && spec.overwrite_approved && final_target.exists();
     let mut published = false;
     if overwrite {
@@ -626,15 +690,18 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
             published = true;
         }
     } else {
-        let mut cand = final_target.clone();
-        for n in 1..1000 {
+        // another job may take the chosen name first; keep numbering upward and never overwrite
+        let mut n = alloc.number;
+        for _ in 0..10_000 {
+            let cand = spec.output_dir.join(format!("{}.pdf", crate::naming::numbered(&pub_base, n)));
             if same_file(&cand, &spec.input) {
-                break;
+                n += 1;
+                continue;
             }
             match publish_no_clobber(&tmp_out, &cand) {
                 Ok(Pub::Done) => {
                     published = true;
-                    final_target = cand.clone();
+                    final_target = cand;
                     break;
                 }
                 Ok(Pub::Exists) => {
@@ -643,8 +710,7 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
                         report.status_reason = format!("Output already exists: {}", cand.display());
                         break;
                     }
-                    let stem = target.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                    cand = target.with_file_name(format!("{} ({}).pdf", stem, n + 1));
+                    n = if n < 2 { 2 } else { n + 1 };
                 }
                 Err(e) => {
                     report.status = JobStatus::Failed;

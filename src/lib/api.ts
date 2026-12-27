@@ -33,6 +33,7 @@ export const api = {
   clearHistory: () => invoke<void>("history_clear"),
   report: (jobId: string) => invoke<T.Report>("get_report", { jobId }),
   exportReport: (jobId: string, format: "json" | "md", path: string) => invoke<void>("export_report", { jobId, format, path }),
+  windowInfo: () => invoke<{ maximized: boolean; minimized: boolean; visible: boolean; x: number; y: number; width: number; height: number; monitorWidth: number; monitorHeight: number; scale: number }>("window_info"),
   openPath: (path: string, reveal: boolean) => invoke<void>("open_path", { path, reveal }),
   saveText: (path: string, contents: string) => invoke<void>("save_text", { path, contents }),
   selftestResult: (path: string, contents: string) => invoke<void>("write_selftest_result", { path, contents }),

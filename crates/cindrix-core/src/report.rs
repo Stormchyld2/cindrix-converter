@@ -5,7 +5,40 @@ use crate::options::ConversionOptions;
 use crate::types::{CheckResult, CheckStatus};
 use serde::{Deserialize, Serialize};
 
-pub const REPORT_SCHEMA: u32 = 1;
+pub const REPORT_SCHEMA: u32 = 2;
+
+/// Compress sorted page numbers into ranges: `1-5, 7, 9-12`.
+pub fn page_ranges(pages: &[u32]) -> String {
+    let mut v: Vec<u32> = pages.to_vec();
+    v.sort_unstable();
+    v.dedup();
+    let mut out: Vec<String> = vec![];
+    let mut i = 0;
+    while i < v.len() {
+        let mut j = i;
+        while j + 1 < v.len() && v[j + 1] == v[j] + 1 {
+            j += 1;
+        }
+        out.push(if j == i { v[i].to_string() } else { format!("{}-{}", v[i], v[j]) });
+        i = j + 1;
+    }
+    out.join(", ")
+}
+
+/// A correction the conversion actually applied (Package A04/L): identical operations are grouped with their page
+/// ranges while the complete per-page detail is kept.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppliedCorrection {
+    /// `trimReconstructed` (box did not exist in the source), `boxRestored` (an existing source box Ghostscript dropped was put back),
+    /// `artBoxRemoved`, `colorConverted`.
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+    pub pages: Vec<u32>,
+    pub page_ranges: String,
+    pub per_page: Vec<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,6 +112,11 @@ pub struct ConversionReport {
     pub source_checks: Vec<CheckResult>,
     pub output_checks: Vec<CheckResult>,
     pub geometry_repairs: Vec<String>,
+    /// Corrections the findings called for, as planned from the source checks and the settings snapshot.
+    #[serde(default)]
+    pub planned_corrections: Vec<crate::remedies::Remedy>,
+    #[serde(default)]
+    pub applied_corrections: Vec<AppliedCorrection>,
     pub geometry_remaining: Vec<BoxDiff>,
     pub gs_args: Vec<String>,
     pub gs_exit_code: Option<i32>,
