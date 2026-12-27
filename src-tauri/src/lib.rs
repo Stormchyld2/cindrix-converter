@@ -1193,26 +1193,28 @@ fn reveal_with_shell_api(path: &Path) -> Result<(), String> {
         fn ILFree(pidl: *mut c_void);
     }
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+    // The apartment thread stays alive for a few seconds after the call: Explorer finishes the selection
+    // asynchronously and a caller that exits at once can lose it.
     std::thread::spawn(move || {
         // SAFETY: documented shell calls with a NUL-terminated UTF-16 path; the PIDL is freed after use.
-        unsafe {
+        let r = unsafe {
             CoInitializeEx(std::ptr::null_mut(), 2); // COINIT_APARTMENTTHREADED (S_FALSE if already initialised is fine)
             let mut pidl: *mut c_void = std::ptr::null_mut();
             let mut attrs = 0u32;
             let hr = SHParseDisplayName(wide.as_ptr(), std::ptr::null_mut(), &mut pidl, 0, &mut attrs);
             if hr != 0 || pidl.is_null() {
-                return Err(format!("SHParseDisplayName failed (0x{:08x})", hr as u32));
+                Err(format!("SHParseDisplayName failed (0x{:08x})", hr as u32))
+            } else {
+                let hr = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
+                ILFree(pidl);
+                if hr != 0 { Err(format!("SHOpenFolderAndSelectItems failed (0x{:08x})", hr as u32)) } else { Ok(()) }
             }
-            let hr = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
-            ILFree(pidl);
-            if hr != 0 {
-                return Err(format!("SHOpenFolderAndSelectItems failed (0x{:08x})", hr as u32));
-            }
-            Ok(())
-        }
-    })
-    .join()
-    .map_err(|_| "shell thread panicked".to_string())?
+        };
+        let _ = tx.send(r);
+        std::thread::sleep(std::time::Duration::from_secs(6));
+    });
+    rx.recv().map_err(|_| "shell thread ended unexpectedly".to_string())?
 }
 
 fn open_dir_plain(target: &Path) -> Result<(), String> {

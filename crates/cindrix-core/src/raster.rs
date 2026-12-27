@@ -200,6 +200,8 @@ pub fn render_page_raster(engine: &GsEngine, pdf: &Path, device: &str, dpi: u32,
         match read_next(&mut br) {
             Ok(r) => {
                 got = r;
+                // let Ghostscript finish writing so it exits normally instead of failing on a closed pipe
+                let _ = std::io::copy(&mut br, &mut std::io::sink());
                 Ok(())
             }
             Err(e) => {
@@ -211,7 +213,7 @@ pub fn render_page_raster(engine: &GsEngine, pdf: &Path, device: &str, dpi: u32,
     if o.canceled {
         return Err("canceled".into());
     }
-    if o.exit_code != Some(0) {
+    if o.exit_code != Some(0) && got.is_none() {
         return Err(format!("Ghostscript render failed (exit {:?}): {}", o.exit_code, o.stderr.lines().take(3).collect::<Vec<_>>().join(" | ")));
     }
     got.ok_or_else(|| err.unwrap_or_else(|| format!("page {page} produced no raster")))
