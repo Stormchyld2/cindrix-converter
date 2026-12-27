@@ -821,3 +821,14 @@ fn a05_verapdf_positive_and_negative() {
     assert!(!neg2.compliant, "damaged PDF/A-1b accepted: {}", neg2.summary);
     eprintln!("positive verdict reached for at least one output: {any_pass}");
 }
+
+#[test]
+fn published_bytes_equal_the_validated_candidate_after_box_restoration() {
+    let g = need_gs!();
+    let e = env();
+    let r = run(g, &job(&e, &e.fx.join("geometry_alternating.pdf"), x_opts(OutputStandard::PdfX1a)));
+    assert!(r.output_path.is_some(), "{}", r.status_reason);
+    assert!(!r.geometry_repairs.is_empty(), "the fixture must exercise box restoration");
+    assert!(r.validated_sha256.is_some());
+    assert_eq!(r.validated_sha256, r.output_sha256, "output changed between validation and publication");
+}

@@ -72,7 +72,8 @@ jobs:
           # dependency licence inventory shipped inside the package
           $m = cargo metadata --format-version 1 | ConvertFrom-Json
           $lines = $m.packages | Sort-Object name | ForEach-Object { "{0} {1} - {2}" -f $_.name, $_.version, $(if ($_.license) { $_.license } else { "see crate" }) }
-          $npm = (Get-Content package-lock.json -Raw | ConvertFrom-Json).packages.PSObject.Properties | Where-Object { $_.Name -ne "" -and -not $_.Value.dev } | ForEach-Object { "{0} {1} - {2}" -f $_.Name.Replace("node_modules/", ""), $_.Value.version, $_.Value.license }
+          $lock = Get-Content package-lock.json -Raw | ConvertFrom-Json -AsHashTable
+          $npm = $lock.packages.GetEnumerator() | Where-Object { $_.Key -ne "" -and -not $_.Value.dev } | Sort-Object Key | ForEach-Object { "{0} {1} - {2}" -f $_.Key.Replace("node_modules/", ""), $_.Value.version, $_.Value.license }
           Set-Content portable-licenses.txt (@("# Rust crates (cargo metadata)") + $lines + @("", "# npm packages bundled into the UI") + $npm)
 
       - name: Package the private portable ZIP

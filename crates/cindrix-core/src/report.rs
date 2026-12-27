@@ -66,6 +66,9 @@ pub struct ConversionReport {
     pub output_path: Option<String>,
     pub output_size: Option<u64>,
     pub output_sha256: Option<String>,
+    /// SHA-256 of the candidate at the time it was inspected/validated (after page-box restoration). Must equal output_sha256.
+    #[serde(default)]
+    pub validated_sha256: Option<String>,
     pub options: ConversionOptions,
     pub printer_profile: Option<(String, u32)>,
     pub status: JobStatus,

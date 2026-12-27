@@ -234,6 +234,7 @@ fn fail_report(spec: &JobSpec, engine: &GsEngine, started: String, t0: Instant, 
         output_path: None,
         output_size: None,
         output_sha256: None,
+        validated_sha256: None,
         options: spec.options.clone(),
         printer_profile: spec.printer.as_ref().map(|p| (p.id.clone(), p.version)),
         status,
@@ -539,6 +540,8 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
     };
     timer.lap("ink");
 
+    // everything below (inspection, ink, validator) examines these exact bytes; publishing must not change them
+    report.validated_sha256 = icc::sha256_file(&tmp_out).ok();
     // optional independent validator (PDF/A only)
     let (validator, validator_error) = match (&spec.verapdf, crate::validator::flavour(o.standard)) {
         (Some(cli), Some(_)) => match crate::validator::run_verapdf(cli, &tmp_out, o.standard) {
@@ -656,6 +659,10 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
         report.output_path = Some(final_target.display().to_string());
         report.output_size = std::fs::metadata(&final_target).ok().map(|m| m.len());
         report.output_sha256 = icc::sha256_file(&final_target).ok();
+        if report.validated_sha256 != report.output_sha256 {
+            report.status = JobStatus::Failed;
+            report.status_reason = "The published file differs from the candidate that was inspected and validated; treat it as unverified and re-run.".into();
+        }
         report.marked_unverified = publish_marked;
         if publish_marked {
             report.status = JobStatus::SucceededWithWarnings;
