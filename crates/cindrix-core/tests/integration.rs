@@ -152,7 +152,7 @@ fn a07_trim_overwrite_fails_raw_and_passes_after_fix() {
     std::fs::copy(&o.icc.as_ref().unwrap().path, &prof).unwrap();
     let pre = jd.join("pdfx_def.ps");
     let raw_out = jd.join("raw.pdf");
-    let plan = build_plan(&o, &PlanPaths { input: &input, output: &raw_out, job_dir: &jd, prefix_file: &pre, profile_copy: Some(&prof), title: "raw" });
+    let plan = build_plan(&o, &PlanPaths { input: &input, output: &raw_out, job_dir: &jd, prefix_file: &pre, profile_copy: Some(&prof), source_profiles: &[], title: "raw" });
     std::fs::write(&pre, &plan.prefix_ps).unwrap();
     let cancel = AtomicBool::new(false);
     let out = gs::run(g, &plan.args, &cancel, None, &mut |_| {}).unwrap();
@@ -722,4 +722,102 @@ fn a17_hostile_paths_do_not_inject_arguments() {
     assert!(r.output_path.is_some(), "{}", r.status_reason);
     let out = r.output_inspection.unwrap();
     assert!(out.output_intents[0].condition_identifier.contains(")(evil)("));
+}
+
+#[test]
+fn r03_default_source_profiles_for_untagged_content_take_effect() {
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("images.pdf"); // untagged DeviceRGB/Gray images
+    let prof = |name: &str| {
+        let p = gs_root().join("iccprofiles").join(name);
+        let i = icc::parse_file(&p).unwrap();
+        IccRef::from_info(p, &i)
+    };
+    let cancel = AtomicBool::new(false);
+    let mut ink = Vec::new();
+    for src in [None, Some(prof("rommrgb.icc")), Some(prof("a98.icc"))] {
+        let mut o = x_opts(OutputStandard::Pdf);
+        o.source_rgb_icc = src.clone();
+        let r = run(g, &job(&e, &input, o));
+        let out = r.output_path.clone().unwrap_or_else(|| panic!("no output for {:?}: {}", src.as_ref().map(|s| &s.description), r.status_reason));
+        assert!(r.gs_args.iter().any(|a| a.starts_with("-sDefaultRGBProfile=")) == src.is_some());
+        let rep = analysis::analyze_ink(g, std::path::Path::new(&out), None, &cancel, &mut |_| {}).unwrap();
+        ink.push(rep.pages[0].avg_total);
+    }
+    // a different assumed source space must change the converted values
+    assert!((ink[0] - ink[1]).abs() > 0.05 || (ink[0] - ink[2]).abs() > 0.05, "source profile had no effect: {ink:?}");
+    // wrong component count is rejected before running
+    let mut o = x_opts(OutputStandard::Pdf);
+    o.source_rgb_icc = Some(cmyk_icc());
+    assert!(o.validate().iter().any(|c| c.field == "sourceRgbIcc"));
+}
+
+#[test]
+fn custom_engine_folder_or_executable_is_accepted_and_bad_ones_rejected() {
+    let _ = need_gs!();
+    let root = gs_root();
+    let e = gs::locate(Path::new("."), Some(&root)).unwrap();
+    assert_eq!(e.origin, "custom");
+    let exe = root.join(gs::EXE_REL);
+    assert_eq!(gs::locate(Path::new("."), Some(&exe)).unwrap().origin, "custom");
+    assert!(gs::locate(Path::new("."), Some(&root.join("lib"))).is_err());
+    assert!(gs::locate(Path::new("."), Some(&root.join("nope"))).is_err());
+}
+
+/// Independent PDF/A validation with a real veraPDF (set CINDRIX_VERAPDF to its CLI; CINDRIX_REQUIRE_VERAPDF=1 makes absence fatal).
+#[test]
+fn a05_verapdf_positive_and_negative() {
+    let g = need_gs!();
+    let Some(cli) = std::env::var_os("CINDRIX_VERAPDF").map(PathBuf::from) else {
+        assert!(std::env::var_os("CINDRIX_REQUIRE_VERAPDF").is_none(), "CINDRIX_REQUIRE_VERAPDF set but CINDRIX_VERAPDF missing");
+        return;
+    };
+    let e = env();
+    let ver = cindrix_core::validator::version(&cli).unwrap();
+    eprintln!("veraPDF: {ver}");
+    let mut any_pass = false;
+    for (std, name) in [(OutputStandard::PdfA1b, "1b"), (OutputStandard::PdfA2b, "2b"), (OutputStandard::PdfA3b, "3b")] {
+        for fx in ["images.pdf", "black_text.pdf", "geometry_alternating.pdf"] {
+            let input = e.fx.join(fx);
+            let mut o = ConversionOptions { standard: std, color_mode: ColorMode::Rgb, icc: Some(rgb_icc()), preserve_transparency: std != OutputStandard::PdfA1b, ..Default::default() };
+            o.strict = false;
+            o.allow_unverified_output = true;
+            let mut spec = job(&e, &input, o);
+            spec.verapdf = Some(cli.clone());
+            let r = run(g, &spec);
+            let ind = check(&r, "out.independent");
+            eprintln!("A-{name} {fx}: job={:?} readiness={:?} independent={:?} :: {}", r.status, r.readiness, ind.status, ind.reason);
+            // the adapter must reach a verdict (Pass or Fail), never silently fall back to "no validator"
+            assert!(matches!(ind.status, S::Pass | S::Fail), "adapter gave no verdict: {:?}", ind);
+            if let Some(out) = &r.output_path {
+                // cross-check the verdict against a direct veraPDF run on the published file
+                let direct = cindrix_core::validator::run_verapdf(&cli, Path::new(out), std).unwrap();
+                assert_eq!(direct.compliant, ind.status == S::Pass, "adapter and direct run disagree for {out}");
+                if ind.status == S::Fail {
+                    assert_ne!(r.readiness, cindrix_core::report::Readiness::Verified, "failed validation must never be Verified");
+                } else {
+                    any_pass = true;
+                }
+            }
+        }
+    }
+    // negative: a plain PDF is not PDF/A
+    let plain = e.fx.join("images.pdf");
+    let neg = cindrix_core::validator::run_verapdf(&cli, &plain, OutputStandard::PdfA1b).unwrap();
+    assert!(!neg.compliant, "plain PDF reported as PDF/A-1b: {}", neg.summary);
+    // negative: damage the PDF/A identification of a real conversion (same-length edit keeps the file parseable)
+    let mut o = ConversionOptions { standard: OutputStandard::PdfA1b, color_mode: ColorMode::Rgb, icc: Some(rgb_icc()), preserve_transparency: false, strict: false, allow_unverified_output: true, ..Default::default() };
+    o.embed_all_fonts = true;
+    let r = run(g, &job(&e, &e.fx.join("images.pdf"), o));
+    let out = PathBuf::from(r.output_path.clone().expect("A-1b output"));
+    let mut bytes = std::fs::read(&out).unwrap();
+    let needle = b"pdfaid:part";
+    let at = bytes.windows(needle.len()).position(|w| w == needle).expect("pdfaid in XMP");
+    bytes[at + 7] = b'X'; // pdfaid:part -> pdfaiX:part would break the namespace use
+    let bad = e.tmp.join("broken-a1b.pdf");
+    std::fs::write(&bad, &bytes).unwrap();
+    let neg2 = cindrix_core::validator::run_verapdf(&cli, &bad, OutputStandard::PdfA1b).unwrap();
+    assert!(!neg2.compliant, "damaged PDF/A-1b accepted: {}", neg2.summary);
+    eprintln!("positive verdict reached for at least one output: {any_pass}");
 }

@@ -27,6 +27,14 @@
       <div class="row"><label for="bp">Black preservation</label><select id="bp" bind:value={o.blackPreservation} onchange={scheduleSave}>
         <option value="off">Off</option><option value="kOnly">Keep K-only black as K</option><option value="kPlane">Preserve K plane</option></select></div>
       <div class="row check"><label><input type="checkbox" bind:checked={o.checkBlackText} onchange={scheduleSave} /> Check small black text is K-only (below</label><input type="number" style="width:70px" bind:value={o.smallTextPt} onchange={scheduleSave} /><span class="hint">pt)</span></div>
+      <h4 style="margin-top:12px">Assumed source profiles for untagged content</h4>
+      {#each [["sourceRgbIcc", "RGB", 3], ["sourceGrayIcc", "Gray", 1], ["sourceCmykIcc", "CMYK", 4]] as [key, label, n]}
+        <div class="row"><label for={key as string}>{label} (untagged)</label>
+          <select id={key as string} value={(o as any)[key as string]?.sha256 ?? ""} onchange={(e) => { (o as any)[key as string] = app.icc.find((p) => p.sha256 === (e.target as HTMLSelectElement).value) ?? null; scheduleSave(); }}>
+            <option value="">Engine default</option>
+            {#each app.icc.filter((p) => p.components === n) as p}<option value={p.sha256}>{p.description}</option>{/each}
+          </select></div>
+      {/each}
       <p class="hint">Selected target profile: <b>{o.icc?.description ?? "none"}</b>. It is embedded as the output intent for PDF/X and PDF/A. Profiles are copied into the local library and identified by SHA-256; nothing is downloaded. Preview renders are RGB approximations, not colour proofs.</p>
     </div>
     <div class="card"><h4>Profile library</h4>

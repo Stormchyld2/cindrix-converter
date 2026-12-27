@@ -6,7 +6,7 @@
   import ChecksList from "../components/ChecksList.svelte";
   let path = $state(app.preflightTarget?.path ?? "");
   let mode = $state<"source" | "file">(app.preflightTarget?.mode ?? "source");
-  let withInk = $state(true);
+  let withInk = $state(!!app.engine?.ok);
   let res = $state<PreflightResult | null>(null);
   let busy = $state(false);
   let tab = $state<"checks" | "pages" | "fonts" | "images" | "color" | "ink">("checks");
@@ -33,7 +33,7 @@
     <div class="row"><span class="lbl" style="width:60px">PDF</span><input type="text" data-testid="pf-path" bind:value={path} placeholder="Path to a PDF" /><button onclick={pick}>Browse…</button></div>
     <div class="row"><span class="lbl" style="width:60px">Mode</span>
       <select bind:value={mode} style="width:420px"><option value="source">Check as a source file (against current settings)</option><option value="file">Check as a converted/final file (verify against the target)</option></select>
-      <label class="hint" style="width:auto"><input type="checkbox" bind:checked={withInk} /> Measure ink coverage (slower)</label>
+      <label class="hint" style="width:auto"><input type="checkbox" bind:checked={withInk} disabled={!app.engine?.ok} /> Measure ink coverage (needs the engine; slower)</label>
       <button class="primary" data-testid="pf-run" onclick={run} disabled={!path || busy}>{busy ? "Analyzing…" : "Run Preflight"}</button>
       <button onclick={exportJson} disabled={!res}>Export JSON</button></div>
     <div class="hint">Target: {standardLabel[s.options.standard]} · printer profile {s.printerId}. Standalone preflight never modifies the file.</div>

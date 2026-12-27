@@ -383,6 +383,34 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
         profile_copy = Some(dst);
     }
 
+    // default source profiles for untagged content (R03): same identity guard, staged to ASCII paths
+    let mut source_profiles: Vec<(&'static str, PathBuf)> = Vec::new();
+    for (sw, file, want, r) in [
+        ("DefaultRGBProfile", "src_rgb.icc", 3u8, &o.source_rgb_icc),
+        ("DefaultGrayProfile", "src_gray.icc", 1u8, &o.source_gray_icc),
+        ("DefaultCMYKProfile", "src_cmyk.icc", 4u8, &o.source_cmyk_icc),
+    ] {
+        let Some(r) = r else { continue };
+        let info = match icc::parse_file(&r.path) {
+            Ok(i) => i,
+            Err(e) => return fail_report(spec, engine, started, t0, JobStatus::Failed, format!("Source profile {}: {}", r.path.display(), e), Some(report)),
+        };
+        if info.sha256 != r.sha256 {
+            return fail_report(spec, engine, started, t0, JobStatus::Failed, "A default source ICC profile changed since it was imported (hash mismatch); re-import it.", Some(report));
+        }
+        if info.components != want {
+            return fail_report(spec, engine, started, t0, JobStatus::Failed, format!("Default source profile {} has {} components but {} needs {}.", r.description, info.components, sw, want), Some(report));
+        }
+        let dst = job_dir.join(file);
+        if let Err(e) = std::fs::copy(&r.path, &dst) {
+            return fail_report(spec, engine, started, t0, JobStatus::Failed, format!("Cannot stage source profile: {e}"), Some(report));
+        }
+        if icc::sha256_file(&dst).ok().as_deref() != Some(info.sha256.as_str()) {
+            return fail_report(spec, engine, started, t0, JobStatus::Failed, "Staged source profile differs from the selected profile.", Some(report));
+        }
+        source_profiles.push((sw, dst));
+    }
+
     // plan + run
     let title = spec.input.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let prefix_file = job_dir.join(match o.standard {
@@ -392,7 +420,7 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
     });
     let plan = build_plan(
         o,
-        &PlanPaths { input: &spec.input, output: &tmp_out, job_dir: &job_dir, prefix_file: &prefix_file, profile_copy: profile_copy.as_deref(), title: &title },
+        &PlanPaths { input: &spec.input, output: &tmp_out, job_dir: &job_dir, prefix_file: &prefix_file, profile_copy: profile_copy.as_deref(), source_profiles: &source_profiles, title: &title },
     );
     if let Err(e) = std::fs::write(&prefix_file, &plan.prefix_ps) {
         return fail_report(spec, engine, started, t0, JobStatus::Failed, format!("Cannot write job prefix: {e}"), Some(report));
@@ -512,9 +540,12 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
     timer.lap("ink");
 
     // optional independent validator (PDF/A only)
-    let validator = match (&spec.verapdf, crate::validator::flavour(o.standard)) {
-        (Some(cli), Some(_)) => crate::validator::run_verapdf(cli, &tmp_out, o.standard).ok(),
-        _ => None,
+    let (validator, validator_error) = match (&spec.verapdf, crate::validator::flavour(o.standard)) {
+        (Some(cli), Some(_)) => match crate::validator::run_verapdf(cli, &tmp_out, o.standard) {
+            Ok(r) => (Some(r), None),
+            Err(e) => (None, Some(e)),
+        },
+        _ => (None, None),
     };
 
     let subs = checks::parse_substitutions(&format!("{}\n{}", outcome.stdout, outcome.stderr));
@@ -529,6 +560,7 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
         ink: ink.as_ref(),
         run: &outcome,
         validator: validator.as_ref(),
+        validator_error: validator_error.as_deref(),
         src_icc_sha: src_icc_sha.as_deref(),
         substitutions: &subs,
     });

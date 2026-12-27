@@ -147,8 +147,8 @@ pub fn builtin() -> Vec<PrinterProfile> {
     ];
     let lulu_src = vec![src("Lulu Book Creation Guide", "https://assets.lulu.com/media/guides/en/lulu-book-creation-guide.pdf", "2026-12-26", "full")];
     let mixam_src = vec![
-        src("Mixam file setup", "https://mixam.com/support/filesetup", "2026-12-26", "partial"),
-        src("Mixam file upload guide", "https://mixam.com/support/file-upload-guide", "2026-12-26", "not retrievable on this date; PDF/X-4 and CMYK taken from the research baseline (docs/GHOSTSCRIPT-RESEARCH.md)"),
+        src("Mixam: How to set up your files (file setup)", "https://www.mixam.com/support/filesetup", "2026-12-27", "full for the items listed in the notes; the page gives no PDF/X version, resolution or ink limit"),
+        src("Mixam: Do your artwork files match your quote? (checklist)", "https://www.mixam.com/support/checklist", "2026-12-27", "full for the items listed in the notes; gives resolution, bleed, quiet area and page-count rule, no PDF version, ICC, fonts or ink limit"),
     ];
     let x13 = vec![OutputStandard::PdfX1a, OutputStandard::PdfX3];
     let mut v = Vec::new();
@@ -254,16 +254,25 @@ pub fn builtin() -> Vec<PrinterProfile> {
         v.push(p);
     }
 
-    // Mixam
+    // Mixam (authoritative pages read 2026-12-27: filesetup and checklist). Mixam does NOT state a PDF/X version.
     for (id, name, product) in [("mixam-interior", "Mixam - Interior", Product::Interior), ("mixam-cover", "Mixam - Cover", Product::Cover)] {
         let mut p = base(id, name, "Mixam", product, "color", mixam_src.clone());
-        p.allowed_standards = vec![OutputStandard::PdfX4, OutputStandard::PdfX1a, OutputStandard::PdfX3, OutputStandard::Pdf];
-        p.recommended_standard = OutputStandard::PdfX4;
-        p.allowed_color_modes = vec![ColorMode::Cmyk, ColorMode::Gray];
+        p.allowed_standards = vec![OutputStandard::Pdf, OutputStandard::PdfX4, OutputStandard::PdfX1a, OutputStandard::PdfX3];
+        p.recommended_standard = OutputStandard::Pdf;
+        p.allowed_color_modes = vec![ColorMode::Cmyk];
+        p.icc_hint = Some("GRACoL2006_Coated1v2".into());
         p.bleed_outer_in = Some(0.125);
-        p.notes.push("Mixam's setup page asks for 'bleed marks On' while the research baseline says no crop marks; marks are therefore not enforced and are reported as cannot-verify.".into());
-        p.notes.push("PDF/X-4 and CMYK are recommendations taken from the research baseline; product-specific hardcover/interior geometry must be confirmed.".into());
-        p.unautomatable.push("Marks policy, product-specific geometry, spine and finishing files".into());
+        p.min_ppi_color = Some(300);
+        p.min_ppi_gray = Some(300);
+        p.max_ppi = Some(400);
+        p.embed_fonts = false;
+        p.notes.push("Stated by Mixam: export as print-ready PDF in CMYK using the GRACoL2006_Coated1v2 profile; 0.125 in bleed on all edges for most products (hardcover and layflat: 0.8 in); TrimBox must match the final page size and must not include bleed; 300 dpi images (nothing above 400 dpi improves quality); keep important content 0.25 in inside the trim.".into());
+        p.notes.push("Mixam does not state a PDF/X version, an ink limit or a font-embedding rule (it recommends outlining text), so none is enforced; PDF/X-4 is offered but not required. Font embedding is not required by this profile.".into());
+        p.notes.push("The checks use the bleed and resolution values above; the 0.8 in hardcover/layflat bleed and hinge geometry depend on the product ordered and must be confirmed manually.".into());
+        p.unautomatable.push("Page count must be a multiple of 4 and match the quote (depends on the order)".into());
+        p.unautomatable.push("Hardcover/layflat 0.8 in bleed, hinge, spine width, glue gap and binding-gutter margins (depend on product)".into());
+        p.unautomatable.push("Quiet area 0.25 in from trim: content position is not machine-checked".into());
+        p.unautomatable.push("Spot UV or other finishing layers".into());
         v.push(p);
     }
 

@@ -228,6 +228,13 @@ pub struct ConversionOptions {
     pub color_mode: ColorMode,
     /// Destination/output-intent profile.
     pub icc: Option<IccRef>,
+    /// Profiles assumed for untagged DeviceRGB / DeviceGray / DeviceCMYK source content (R03). None = engine defaults.
+    #[serde(default)]
+    pub source_rgb_icc: Option<IccRef>,
+    #[serde(default)]
+    pub source_gray_icc: Option<IccRef>,
+    #[serde(default)]
+    pub source_cmyk_icc: Option<IccRef>,
     pub rendering_intent: RenderingIntent,
     pub black_point_compensation: bool,
     pub black_preservation: BlackPreservation,
@@ -263,6 +270,9 @@ impl Default for ConversionOptions {
             standard: OutputStandard::PdfX4,
             color_mode: ColorMode::Cmyk,
             icc: None,
+            source_rgb_icc: None,
+            source_gray_icc: None,
+            source_cmyk_icc: None,
             rendering_intent: RenderingIntent::Perceptual,
             black_point_compensation: true,
             black_preservation: BlackPreservation::KOnly,
@@ -301,6 +311,13 @@ impl ConversionOptions {
     /// Returns every incompatibility. Empty means the combination is allowed.
     pub fn validate(&self) -> Vec<Conflict> {
         let mut v = Vec::new();
+        for (field, want, r) in [("sourceRgbIcc", 3u8, &self.source_rgb_icc), ("sourceGrayIcc", 1u8, &self.source_gray_icc), ("sourceCmykIcc", 4u8, &self.source_cmyk_icc)] {
+            if let Some(r) = r {
+                if r.components != want {
+                    v.push(c(field, format!("The default source profile for this colour space must have {want} components, but '{}' has {}.", r.description, r.components)));
+                }
+            }
+        }
         let s = self.standard;
         if s.is_x() || s.is_a() {
             if self.icc.is_none() && s.is_x() {
@@ -389,6 +406,8 @@ pub struct PlanPaths<'a> {
     pub job_dir: &'a Path,
     pub prefix_file: &'a Path,
     pub profile_copy: Option<&'a Path>,
+    /// Staged ASCII-path copies of the default source profiles: (Ghostscript switch, path).
+    pub source_profiles: &'a [(&'static str, PathBuf)],
     pub title: &'a str,
 }
 
@@ -450,6 +469,14 @@ pub fn build_plan(o: &ConversionOptions, p: &PlanPaths) -> Plan {
         a.push(x);
         let mut perm = OsString::from("--permit-file-read=");
         perm.push(pc);
+        a.push(perm);
+    }
+    for (sw, path) in p.source_profiles {
+        let mut x = OsString::from(format!("-s{sw}="));
+        x.push(path);
+        a.push(x);
+        let mut perm = OsString::from("--permit-file-read=");
+        perm.push(path);
         a.push(perm);
     }
     if o.color_mode != ColorMode::Preserve {
@@ -652,6 +679,7 @@ mod tests {
                 job_dir: Path::new("/tmp/j"),
                 prefix_file: Path::new("/tmp/j/pdfx_def.ps"),
                 profile_copy: Some(Path::new("/tmp/j/profile.icc")),
+                source_profiles: &[],
                 title: "T (x)",
             },
         );

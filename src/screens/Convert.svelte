@@ -124,7 +124,8 @@
         <select id="comp" value={o.compression.preset} onchange={chooseComp}>
           <option value="lossless">Lossless (no downsampling)</option><option value="balanced">Balanced (Print Quality)</option><option value="small">Small file</option><option value="custom">Custom…</option>
         </select><button class="icon" aria-label="Compression options" onclick={() => (showComp = true)}>⚙</button></div>
-      <div class="row check"><label><input type="checkbox" bind:checked={o.embedAllFonts} onchange={scheduleSave} /> Embed All Fonts</label></div>
+      <div class="row check"><label><input type="checkbox" bind:checked={o.embedAllFonts} onchange={scheduleSave} /> Embed All Fonts</label>
+        <label><input type="checkbox" bind:checked={o.subsetFonts} onchange={scheduleSave} disabled={!o.embedAllFonts} /> Subset</label></div>
       <div class="row check"><label><input type="checkbox" bind:checked={o.preserveTrimBleed} onchange={scheduleSave} /> Preserve Trim &amp; Bleed boxes</label>
         <input type="number" step="0.001" min="0" max="2" style="width:80px" bind:value={o.bleedInches} onchange={scheduleSave} aria-label="Bleed (in)" /> <span class="hint">in bleed</span></div>
       <div class="row check"><label><input type="checkbox" bind:checked={o.reconstructMissingTrim} onchange={scheduleSave} /> Reconstruct missing TrimBox from bleed</label></div>

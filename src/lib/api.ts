@@ -36,6 +36,7 @@ export const api = {
   openPath: (path: string, reveal: boolean) => invoke<void>("open_path", { path, reveal }),
   saveText: (path: string, contents: string) => invoke<void>("save_text", { path, contents }),
   selftestResult: (path: string, contents: string) => invoke<void>("write_selftest_result", { path, contents }),
+  fileSha256: (path: string) => invoke<string>("file_sha256", { path }),
   exit: () => invoke<void>("exit_app"),
 };
 

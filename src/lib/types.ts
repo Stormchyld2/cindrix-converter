@@ -33,6 +33,9 @@ export interface Options {
   standard: Standard;
   colorMode: ColorMode;
   icc: IccRef | null;
+  sourceRgbIcc: IccRef | null;
+  sourceGrayIcc: IccRef | null;
+  sourceCmykIcc: IccRef | null;
   renderingIntent: Intent;
   blackPointCompensation: boolean;
   blackPreservation: "off" | "kOnly" | "kPlane";

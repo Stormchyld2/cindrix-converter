@@ -140,6 +140,8 @@ pub struct OutputCtx<'a> {
     pub ink: Option<&'a InkReport>,
     pub run: &'a RunOutcome,
     pub validator: Option<&'a ValidatorResult>,
+    /// Set when an independent validator was configured but could not produce a verdict.
+    pub validator_error: Option<&'a str>,
     pub src_icc_sha: Option<&'a str>,
     pub substitutions: &'a [(String, String)],
 }
@@ -483,7 +485,10 @@ pub fn output_checks(c: &OutputCtx) -> Vec<CheckResult> {
                 "out.independent",
                 "Independent standards validation",
                 S::CannotVerify,
-                format!("No independent validator is configured for {}. The identifiers and structure above are not a certification.", std.label()),
+                match c.validator_error {
+                    Some(e) => format!("An independent validator is configured but failed to run ({e}); {} is NOT verified.", std.label()),
+                    None => format!("No independent validator is configured for {}. The identifiers and structure above are not a certification.", std.label()),
+                },
             )
             .optional()
             .tool("none"),
@@ -748,6 +753,7 @@ pub fn standalone_checks(
         ink,
         run: &run,
         validator: None,
+        validator_error: None,
         src_icc_sha,
         substitutions: &[],
     });

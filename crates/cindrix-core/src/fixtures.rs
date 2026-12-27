@@ -390,11 +390,21 @@ pub fn book(pages: usize) -> Vec<u8> {
                 );
             }
             let _ = write!(c, "{} {} {} rg {} 40 120 60 re f\n", (i % 10) as f64 / 10.0, 0.3, 0.6, trim[0] + 40.0);
-            PageSpec::new([0.0, 0.0, w, h], c).extra(format!(
-                "/TrimBox {} /BleedBox {}",
-                arr(trim),
-                arr([0.0, 0.0, w, h])
-            ))
+            // art pages: many small coloured rectangles (vector "illustration")
+            if i % 5 == 4 {
+                for k in 0..400 {
+                    let (gx, gy) = ((k % 20) as f64, (k / 20) as f64);
+                    let _ = write!(c, "{:.2} {:.2} {:.2} {:.2} k {} {} 12 12 re f\n", (gx / 20.0), (gy / 20.0), 0.2, 0.1, trim[0] + 60.0 + gx * 14.0, 330.0 + gy * 14.0);
+                }
+            }
+            let mut extra = format!("/TrimBox {} /BleedBox {}", arr(trim), arr([0.0, 0.0, w, h]));
+            if i % 50 == 49 {
+                extra.push_str(" /Rotate 90"); // a rotated page every 50 pages
+            }
+            if i % 25 == 12 {
+                extra.push_str(&format!(" /CropBox {} /ArtBox {}", arr([0.0, 0.0, w, h]), arr([trim[0] + 20.0, 30.0, trim[2] - 20.0, 640.0])));
+            }
+            PageSpec::new([0.0, 0.0, w, h], c).extra(extra)
         })
         .collect();
     build_document(&specs, |_| {})

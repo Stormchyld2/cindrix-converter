@@ -10,21 +10,34 @@ on:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+
+      - name: Repository must be private before anything is uploaded
+        shell: pwsh
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          $priv = gh api repos/${{ github.repository }} --jq .private
+          "repository private = $priv"
+          if ($priv -ne "true") { throw "Repository is not private: refusing to build or upload the portable bundle" }
 
       - name: Record environment and prove no Ghostscript is preinstalled
         shell: pwsh
         run: |
           New-Item -ItemType Directory evidence | Out-Null
           $info = [ordered]@{}
+          $info.commit = "${{ github.sha }}"
+          $info.run = "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           $info.os = (Get-CimInstance Win32_OperatingSystem).Caption + " " + (Get-CimInstance Win32_OperatingSystem).Version
           $info.gsOnPath = [bool](Get-Command gswin64c.exe, gswin32c.exe, gs.exe -ErrorAction SilentlyContinue)
           $info.gsRegistry = (Test-Path 'HKLM:\SOFTWARE\Artifex') -or (Test-Path 'HKLM:\SOFTWARE\GPL Ghostscript') -or (Test-Path 'HKLM:\SOFTWARE\WOW6432Node\Artifex')
           $info.gsProgramFiles = (Test-Path "$env:ProgramFiles\gs")
           $wv = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue
           $info.webview2 = if ($wv) { $wv.pv } else { "not found" }
+          $info.vcRuntimeInSystem32 = (Test-Path "$env:SystemRoot\System32\vcruntime140.dll")
           $info | ConvertTo-Json | Tee-Object evidence\environment.json
           if ($info.gsOnPath -or $info.gsRegistry -or $info.gsProgramFiles) { throw "A system Ghostscript is present: this run would not prove portable operation" }
 
@@ -39,6 +52,7 @@ jobs:
         shell: pwsh
         run: |
           npm ci
+          npx svelte-check --tsconfig ./tsconfig.json 2>&1 | Select-Object -Last 3
           npx vitest run
           npm run build
 
@@ -51,76 +65,92 @@ jobs:
           CINDRIX_REQUIRE_GS: "1"
         run: cargo test -p cindrix-core --release -- --test-threads=2 2>&1 | Tee-Object evidence\cargo-test.txt
 
-      - name: Build app and private portable folder
+      - name: Build release app and CLI
         shell: pwsh
         run: |
           cargo build --release -p cindrix-converter -p cindrix-core --bins
-          ./scripts/package-portable.ps1
+          # dependency licence inventory shipped inside the package
+          $m = cargo metadata --format-version 1 | ConvertFrom-Json
+          $lines = $m.packages | Sort-Object name | ForEach-Object { "{0} {1} - {2}" -f $_.name, $_.version, $(if ($_.license) { $_.license } else { "see crate" }) }
+          $npm = (Get-Content package-lock.json -Raw | ConvertFrom-Json).packages.PSObject.Properties | Where-Object { $_.Name -ne "" -and -not $_.Value.dev } | ForEach-Object { "{0} {1} - {2}" -f $_.Name.Replace("node_modules/", ""), $_.Value.version, $_.Value.license }
+          Set-Content portable-licenses.txt (@("# Rust crates (cargo metadata)") + $lines + @("", "# npm packages bundled into the UI") + $npm)
 
-      - name: Portable run from a path with spaces and non-ASCII characters (scripted WebView2 self-test)
+      - name: Package the private portable ZIP
         shell: pwsh
         run: |
-          $dest = "C:\Temp\Cindrix Übung (test)"
-          New-Item -ItemType Directory $dest | Out-Null
-          Copy-Item -Recurse portable\CindrixConverter\* $dest
-          # scrub anything that could point at a Ghostscript outside the portable folder
-          foreach ($v in "GS_LIB","GS_OPTIONS","GS_DEVICE","GS_FONTPATH","GS_DLL","CINDRIX_GS_ROOT") { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
-          $fx = "C:\Temp\fixtures"; New-Item -ItemType Directory $fx | Out-Null
-          & .\target\release\cindrix-cli.exe fixtures $fx
-          $out = "C:\Temp\out ü"; New-Item -ItemType Directory $out | Out-Null
-          $res = "C:\Temp\selftest-result.json"
-          $spec = @{ inputs = @("$fx\geometry_alternating.pdf", "$fx\geometry_mixed.pdf", "$fx\images.pdf");
-                     outDir = $out; icc = "$dest\ghostscript\iccprofiles\default_cmyk.icc"; result = $res; hold = 20000; expectReject = @("geometry_mixed.pdf", "images.pdf") } | ConvertTo-Json -Compress
-          $env:CINDRIX_SELFTEST = $spec
-          $p = Start-Process -FilePath "$dest\CindrixConverter.exe" -PassThru
-          for ($i = 0; $i -lt 90 -and -not (Test-Path $res) -and -not $p.HasExited; $i++) { Start-Sleep -Seconds 2 }
-          Start-Sleep -Seconds 2   # the app holds its final screen (hold=20 s) so the screenshot shows the finished state
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-          $bmp.Save("evidence\screenshot-convert.png")
-          # artifacts cannot be fetched from every environment, so also print a small JPEG as base64 into the log
-          $w = 1100; $h = [int]($b.Height * $w / $b.Width)
-          $small = New-Object System.Drawing.Bitmap $bmp, $w, $h
-          $enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq "image/jpeg" }
-          $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
-          $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 70L
-          $small.Save("evidence\screenshot-convert.jpg", $enc, $ep)
-          "---SCREENSHOT-BASE64-BEGIN---"
-          ([regex]::Matches([Convert]::ToBase64String([IO.File]::ReadAllBytes("evidence\screenshot-convert.jpg")), ".{1,200}") | ForEach-Object { $_.Value })
-          "---SCREENSHOT-BASE64-END---"
-          $finished = $p.WaitForExit(200000)
-          "--- diagnostics ---"
-          "finished=$finished responding=$($p.Responding) title=$($p.MainWindowTitle)"
-          Get-Process | Where-Object { $_.Name -match "Cindrix|msedgewebview2" } | Select-Object Name, Id, MainWindowTitle | Format-Table | Out-String
-          foreach ($f in Get-ChildItem "C:\Temp" -Filter "selftest-result.json*") { "== $($f.Name)"; Get-Content $f.FullName }
-          if (-not $finished) { $p.Kill() }
-          if (-not (Test-Path $res)) { throw "self-test wrote no result (app crashed, hung or WebView2 failed to start)" }
-          Copy-Item $res evidence\selftest-result.json
-          Get-Content $res
-          $r = Get-Content $res | ConvertFrom-Json
-          if (-not $r.ok) { throw "self-test reported failures" }
-          # independent look at the outputs produced by the portable run
-          Get-ChildItem $out | Select-Object Name, Length | Format-Table | Out-String | Tee-Object evidence\outputs.txt
-          & .\target\release\cindrix-cli.exe inspect (Get-ChildItem $out -Filter *.pdf | Select-Object -First 1).FullName | Out-File evidence\inspect-first-output.txt
-          Get-Content evidence\inspect-first-output.txt -TotalCount 60
+          ./scripts/package-portable.ps1 -Commit "${{ github.sha }}" -RunUrl "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+      - name: Verify the ZIP (integrity, contents, bundled engine, runtime DLLs)
+        shell: pwsh
+        run: ./scripts/verify-package.ps1 -Zip portable\CindrixConverter-portable-win-x64.zip -ExtractTo C:\Temp\pkgcheck | Tee-Object evidence\package-verification.txt
+
+      - name: Native scenarios on the PACKAGED app (extracted ZIP, spaced and non-ASCII paths)
+        id: native
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/ci-selftest.ps1 -AppDir C:\Temp\pkgcheck\CindrixConverter -Cli ${{ github.workspace }}\target\release\cindrix-cli.exe -Evidence evidence
 
       - name: Windows diagnostics on failure
-        if: failure()
+        if: failure() || steps.native.outcome == 'failure'
         shell: pwsh
         run: |
-          Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-30)} -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match "Application Error|\.NET|Windows Error" -or $_.Message -match "Cindrix|msedgewebview2" } | Select-Object -First 8 TimeCreated, ProviderName, Message | Format-List | Out-String
-          Get-ChildItem C:\Temp -ErrorAction SilentlyContinue | Select-Object Name, Length | Format-Table | Out-String
+          Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=(Get-Date).AddMinutes(-90)} -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match "Application Error|\.NET|Windows Error" -or $_.Message -match "Cindrix|msedgewebview2" } | Select-Object -First 8 TimeCreated, ProviderName, Message | Format-List | Out-String
 
-      - name: Fail the run if the core tests failed
-        if: steps.coretests.outcome == 'failure'
+      - name: Fail the run if core tests or native scenarios failed
+        if: steps.coretests.outcome == 'failure' || steps.native.outcome == 'failure'
         shell: pwsh
-        run: throw "cargo test failed on Windows; see evidence/cargo-test.txt"
+        run: |
+          throw "core tests=${{ steps.coretests.outcome }} native scenarios=${{ steps.native.outcome }}"
 
-      - name: Upload evidence (no binaries)
+      - name: Checksum and provenance
+        shell: pwsh
+        run: |
+          $zip = "portable\CindrixConverter-portable-win-x64.zip"
+          $h = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          "ZIP_SHA256=$h"; "ZIP_BYTES=$((Get-Item $zip).Length)"; "SOURCE_COMMIT=${{ github.sha }}"
+          Get-Content (Join-Path "C:\Temp\pkgcheck\CindrixConverter" "BUILD-INFO.json")
+          Copy-Item "$zip.sha256" evidence\
+          Copy-Item C:\Temp\pkgcheck\CindrixConverter\BUILD-INFO.json evidence\BUILD-INFO.json
+          "## Portable build`n- commit: ${{ github.sha }}`n- sha256: $h`n- bytes: $((Get-Item $zip).Length)" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload the private portable ZIP (private repository artifact only)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CindrixConverter-portable-win-x64
+          path: |
+            portable/CindrixConverter-portable-win-x64.zip
+            portable/CindrixConverter-portable-win-x64.zip.sha256
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload evidence (text/screenshots only, no binaries)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: windows-evidence
           path: evidence/
+
+  verapdf:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch Ghostscript
+        shell: pwsh
+        run: ./scripts/fetch-ghostscript.ps1
+      - name: Install veraPDF (CI only, never bundled)
+        id: vera
+        shell: pwsh
+        run: |
+          $out = ./scripts/install-verapdf.ps1
+          $out | Select-Object -SkipLast 1 | Write-Host
+          "cli=$($out | Select-Object -Last 1)" | Out-File $env:GITHUB_OUTPUT -Append
+      - name: Validator adapter against real veraPDF verdicts (positive and negative)
+        shell: pwsh
+        env:
+          CINDRIX_GS_ROOT: ${{ github.workspace }}\ghostscript
+          CINDRIX_REQUIRE_GS: "1"
+          CINDRIX_VERAPDF: ${{ steps.vera.outputs.cli }}
+          CINDRIX_REQUIRE_VERAPDF: "1"
+        run: cargo test -p cindrix-core --release a05_verapdf -- --nocapture --test-threads=1 2>&1 | Tee-Object verapdf-test.txt

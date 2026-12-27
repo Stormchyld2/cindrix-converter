@@ -2,7 +2,8 @@
   import { api } from "../lib/api";
   import type { Inspection } from "../lib/types";
   import { selected, errText, toast } from "../lib/state.svelte";
-  let view = $state<"original" | "converted">("original");
+  let view = $state<"original" | "converted" | "side">("original");
+  let srcB = $state("");
   let page = $state(1);
   let zoom = $state(1); // multiplier of 72 dpi*… fit is 1
   let src = $state("");
@@ -12,15 +13,19 @@
   let busy = $state(false);
   const it = $derived(selected());
   const path = $derived(view === "converted" ? it?.outputPath ?? null : it?.path ?? null);
+  const pathB = $derived(view === "side" ? it?.outputPath ?? null : null);
   const total = $derived(geo?.pageCount ?? it?.pages ?? 0);
   const dpi = $derived(Math.round(72 * zoom));
   let token = 0;
 
-  $effect(() => { it?.id; page = 1; if (view === "converted" && !it?.outputPath) view = "original"; });
+  $effect(() => { it?.id; page = 1; if ((view === "converted" || view === "side") && !it?.outputPath) view = "original"; });
   $effect(() => {
     const p = path;
     const pg = page;
     const d = dpi;
+    const pb = pathB;
+    if (!pb) srcB = "";
+    else api.preview(pb, pg, d).then((i) => (srcB = i)).catch((e) => (err = errText(e)));
     if (!p) { src = ""; geo = null; err = ""; return; }
     const my = ++token;
     busy = true;
@@ -56,6 +61,7 @@
   <div class="seg">
     <button class:on={view === "original"} onclick={() => (view = "original")}>Original</button>
     <button class:on={view === "converted"} disabled={!it?.outputPath} onclick={() => (view = "converted")}>Converted</button>
+    <button class:on={view === "side"} disabled={!it?.outputPath} onclick={() => (view = "side")}>Side by side</button>
   </div>
   <button class="icon" aria-label="Zoom out" onclick={() => (zoom = Math.max(0.25, zoom / 1.25))}>−</button>
   <button class="icon" aria-label="Zoom in" onclick={() => (zoom = Math.min(4, zoom * 1.25))}>+</button>
@@ -73,6 +79,7 @@
       <img {src} class:fit={zoom === 1} alt="Page {page} preview" />
       {#if overlay}{#each rects as r}<div class="ov {r.cls}" style={r.s}></div>{/each}{/if}
     </div>
+    {#if srcB}<div class="pvwrap" data-testid="preview-b"><img src={srcB} class:fit={zoom === 1} alt="Converted page {page}" /></div>{/if}
   {/if}
 </div>
 <div class="hint" style="padding:3px 10px">Preview is an RGB rendering by Ghostscript, not a colour proof. Cyan = TrimBox, magenta dashed = BleedBox.{#if busy} Rendering…{/if}</div>

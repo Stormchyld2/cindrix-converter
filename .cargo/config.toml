@@ -1,0 +1,4 @@
+# Link the Microsoft C runtime statically into our own executables so the portable app has fewer
+# prerequisites (Ghostscript's own DLLs still need the VC++ runtime DLLs, which the package ships app-locally).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

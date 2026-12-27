@@ -1,20 +1,37 @@
-// Scripted self-test for real-WebView2 validation. Enabled only when the CINDRIX_SELFTEST
-// environment variable holds a JSON spec: {"inputs":[pdf...],"outDir":"...","icc":"...","result":"..."}.
-// It drives the real UI DOM (clicks the real buttons, reads rendered text and image sizes) and
-// writes a JSON result. It is a scripted check, not a substitute for a human trying the app.
+// Scripted self-test for real-WebView2 validation. Enabled only when CINDRIX_SELFTEST holds a JSON spec:
+//   {"scenario":"main|missing-engine|behaviors|overlay|book|persist-write|persist-check|dragdrop", "result":"...", ...}
+// It drives the real UI DOM (clicks real buttons, reads rendered text, image sizes and pixels) and writes a
+// JSON result. It is a scripted check, not a substitute for a human trying the app.
 import { api } from "./api";
-import { app, addPaths, refreshIcc, setColorMode } from "./state.svelte";
+import { app, addPaths, refreshIcc, refreshEngine, setColorMode, setStandard, scheduleSave, isBusy } from "./state.svelte";
 
-interface Spec { inputs: string[]; outDir: string; icc?: string; result: string; hold?: number; expectReject?: string[] }
+interface Spec {
+  scenario?: string;
+  inputs?: string[];
+  outDir?: string;
+  icc?: string;
+  result: string;
+  hold?: number;
+  expectReject?: string[];
+  book?: string;
+  fileAsDir?: string;
+  badDir?: string;
+  gsPath?: string;
+  mixed?: string;
+  expect?: { suffix?: string; concurrency?: number; standard?: string; outputDir?: string; tac?: number | null };
+}
+type Step = { step: string; ok: boolean; detail?: string };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(fn: () => boolean, ms: number, what: string) {
   const t0 = Date.now();
   while (!fn()) {
     if (Date.now() - t0 > ms) throw new Error("timeout waiting for " + what);
-    await sleep(100);
+    await sleep(50);
   }
 }
 const q = <T extends Element>(sel: string) => document.querySelector(sel) as T | null;
+const btnByText = (t: string, root: ParentNode = document) => Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent?.trim().startsWith(t));
+const done = (it: { state: string }) => ["succeeded", "warning", "failed", "canceled"].includes(it.state);
 
 export function selftestInstallErrorHook(result: string) {
   const send = (m: string) => api.selftestResult(result + ".jserr", m).catch(() => {});
@@ -23,76 +40,337 @@ export function selftestInstallErrorHook(result: string) {
 }
 
 export async function selftestRun() {
-  const steps: { step: string; ok: boolean; detail?: string }[] = [];
+  const steps: Step[] = [];
+  let spec: Spec | null = null;
   const rec = (step: string, ok: boolean, detail?: string) => {
     steps.push({ step, ok, detail });
     if (spec) api.selftestResult(spec.result + ".progress", JSON.stringify(steps, null, 1)).catch(() => {});
   };
-  const mark = (m: string) => { if (spec) api.selftestResult(spec.result + ".mark", m).catch(() => {}); };
-  let spec: Spec | null = null;
+  const extra: Record<string, unknown> = {};
   try {
     spec = JSON.parse(app.info!.selftest!) as Spec;
     selftestInstallErrorHook(spec.result);
     await api.selftestResult(spec.result + ".started", "js running");
     rec("webview", true, `${app.info!.webview} on ${app.info!.platform}`);
-    rec("engine", !!app.engine?.ok, app.engine?.ok ? `${app.engine.engine!.version} ${app.engine.engine!.origin} ${app.engine.engine!.exe}` : (app.engine?.error ?? "none"));
+    rec("engine-status", true, app.engine?.ok ? `${app.engine.engine!.version} ${app.engine.engine!.origin} ${app.engine.engine!.exe}` : `unavailable: ${app.engine?.error}`);
     rec("data-dir", true, app.info!.dataDir);
-    mark('if (spec.icc)');
-    if (spec.icc) { const r = await api.iccImport(spec.icc); await refreshIcc(); rec("icc-import", r.components === 4, r.description); }
-    mark('await addPaths(spec.inputs);');
-    await addPaths(spec.inputs);
-    mark('await until(() => app.queue.length');
-    await until(() => app.queue.length === spec!.inputs.length, 15000, "queue");
-    rec("queue", true, app.queue.map((x) => x.name).join(", "));
-    // choose CMYK ICC for the default X-4 target if the library has one
-    setColorMode("cmyk");
-    app.settings!.outputDir = spec.outDir;
-    await until(() => app.conflicts.length === 0, 10000, "settings validation").catch((e) => rec("validation", false, `${e}: ${app.conflicts.map((c) => c.message).join(" | ")}`));
-    const btn = q<HTMLButtonElement>('[data-testid="convert"]');
-    rec("convert-button-enabled", !!btn && !btn.disabled, btn?.textContent ?? "missing");
-    mark('btn!.click();');
-    btn!.click();
-    mark('await until(() => app.queue.every');
-    await until(() => app.queue.every((x) => ["succeeded", "warning", "failed", "canceled"].includes(x.state)), 240000, "conversion").catch((e) => {
-      rec("conversion-wait", false, `${e}; states=${app.queue.map((x) => x.state + ":" + x.message).join(" | ")}; toasts=${app.toasts.map((t) => t.text).join(" | ")}; conflicts=${app.conflicts.map((c) => c.message).join(" | ")}; running=${app.running}`);
-    });
-    for (const it of app.queue) {
-      if (spec.expectReject?.includes(it.name)) rec("expected-rejection:" + it.name, it.state === "failed" && it.message.includes("TrimBox") && !it.outputPath, `${it.state} ${it.readiness ?? ""} ${it.message}`);
-      else rec("convert:" + it.name, it.state === "succeeded" || it.state === "warning", `${it.state} ${it.readiness ?? ""} ${it.message}`);
+    const sc = spec.scenario ?? "main";
+    if (spec.icc && sc !== "missing-engine" && sc !== "persist-check") {
+      const r = await api.iccImport(spec.icc);
+      await refreshIcc();
+      rec("icc-import", r.components === 4, r.description);
+      setColorMode("cmyk");
     }
-    await sleep(300);
-    rec("chips-rendered", document.querySelectorAll(".qrow .chip").length === app.queue.length, Array.from(document.querySelectorAll(".qrow .chip")).map((e) => e.textContent).join(" | "));
-    const first = app.queue.find((x) => x.outputPath);
-    if (first) {
-      app.selectedId = first.id;
-      await sleep(200);
-      const conv = Array.from(document.querySelectorAll<HTMLButtonElement>(".seg button")).find((b) => b.textContent?.trim() === "Converted");
-      conv?.click();
-      await until(() => { const i = q<HTMLImageElement>(".preview img"); return !!i && i.complete && i.naturalWidth > 0; }, 30000, "converted preview image");
-      const img = q<HTMLImageElement>(".preview img")!;
-      rec("preview-converted-rendered", true, `${img.naturalWidth}x${img.naturalHeight}`);
-      rec("trim-overlay", document.querySelectorAll(".preview .ov.trim").length === 1, "TrimBox overlay present on converted output");
-      const rb = Array.from(document.querySelectorAll<HTMLButtonElement>(".panel button")).find((b) => b.textContent?.includes("Run Preflight"));
-      rb?.click();
-      await until(() => (q('[data-testid="convert-checks"]')?.textContent ?? "").includes("Pass"), 120000, "preflight checks").catch((e) => rec("preflight-ui", false, String(e)));
-      rec("preflight-ui", (q('[data-testid="convert-checks"]')?.textContent ?? "").length > 20, (q('[data-testid="convert-checks"]')?.textContent ?? "").slice(0, 300));
-    }
-    for (const id of ["preflight", "profiles", "icc", "settings", "history"] as const) {
-      app.screen = id;
-      await sleep(400);
-      rec("screen:" + id, (document.querySelector(".main")?.textContent ?? "").length > 40, id);
-    }
-    app.screen = "settings";
-    await sleep(300);
-    rec("settings-engine-card", (q('[data-testid="engine-card"]')?.textContent ?? "").includes("Ghostscript"), (q('[data-testid="engine-card"]')?.textContent ?? "").slice(0, 200));
-    app.screen = "convert";
-    await sleep(500);
+    if (sc === "main") await scMain(spec, rec);
+    else if (sc === "missing-engine") await scMissing(spec, rec);
+    else if (sc === "behaviors") await scBehaviors(spec, rec);
+    else if (sc === "overlay") await scOverlay(spec, rec);
+    else if (sc === "book") await scBook(spec, rec, extra);
+    else if (sc === "persist-write") await scPersistWrite(spec, rec);
+    else if (sc === "persist-check") await scPersistCheck(spec, rec);
+    else if (sc === "dragdrop") await scDrag(spec, rec);
+    else rec("scenario", false, "unknown scenario " + sc);
   } catch (e) {
     rec("selftest-exception", false, String(e));
   }
   const ok = steps.every((s) => s.ok);
-  const out = JSON.stringify({ ok, steps, ua: navigator.userAgent, time: new Date().toISOString() }, null, 2);
+  const out = JSON.stringify({ ok, steps, extra, ua: navigator.userAgent, time: new Date().toISOString() }, null, 2);
   try { if (spec) await api.selftestResult(spec.result, out); } catch { /* reported by absence */ }
-  await sleep(spec?.hold ?? 2500); // leave time for an external screenshot
+  await sleep(spec?.hold ?? 2500);
   await api.exit();
+}
+
+type Rec = (step: string, ok: boolean, detail?: string) => void;
+
+async function setupOut(spec: Spec) {
+  app.settings!.outputDir = spec.outDir!;
+  await until(() => app.conflicts.length === 0, 10000, "settings validation").catch(() => {});
+}
+async function clickConvert(): Promise<boolean> {
+  const btn = q<HTMLButtonElement>('[data-testid="convert"]');
+  if (!btn || btn.disabled) return false;
+  btn.click();
+  return true;
+}
+async function waitAll(ms: number) {
+  await until(() => app.queue.length > 0 && app.queue.every(done), ms, "conversion");
+}
+async function listOut(dir: string): Promise<string[]> {
+  try { return (await api.addFolder(dir, false)).map((f) => f.name).sort(); } catch { return []; }
+}
+
+// ---------------------------------------------------------------- main
+async function scMain(spec: Spec, rec: Rec) {
+  await addPaths(spec.inputs!);
+  await until(() => app.queue.length === spec.inputs!.length, 15000, "queue");
+  rec("queue", true, app.queue.map((x) => x.name).join(", "));
+  await setupOut(spec);
+  rec("convert-button-enabled", !!q<HTMLButtonElement>('[data-testid="convert"]') && !q<HTMLButtonElement>('[data-testid="convert"]')!.disabled, q('[data-testid="convert"]')?.textContent ?? "missing");
+  await clickConvert();
+  await waitAll(240000);
+  for (const it of app.queue) {
+    if (spec.expectReject?.includes(it.name)) rec("expected-rejection:" + it.name, (it.state as string) === "failed" && it.message.includes("TrimBox") && !it.outputPath, `${it.state} ${it.readiness ?? ""} ${it.message}`);
+    else rec("convert:" + it.name, it.state === "succeeded" || it.state === "warning", `${it.state} ${it.readiness ?? ""} ${it.message}`);
+  }
+  await sleep(300);
+  rec("chips-rendered", document.querySelectorAll(".qrow .chip").length === app.queue.length, Array.from(document.querySelectorAll(".qrow .chip")).map((e) => e.textContent).join(" | "));
+  const first = app.queue.find((x) => x.outputPath);
+  if (first) {
+    app.selectedId = first.id;
+    await sleep(200);
+    btnByText("Converted")?.click();
+    await until(() => { const i = q<HTMLImageElement>(".preview img"); return !!i && i.complete && i.naturalWidth > 0; }, 30000, "converted preview image");
+    const img = q<HTMLImageElement>(".preview img")!;
+    rec("preview-converted-rendered", true, `${img.naturalWidth}x${img.naturalHeight}`);
+    rec("trim-overlay", document.querySelectorAll(".preview .ov.trim").length === 1, "TrimBox overlay present on converted output");
+    btnByText("Side by side")?.click();
+    await until(() => !!q('[data-testid="preview-b"] img'), 30000, "side-by-side image").catch((e) => rec("side-by-side", false, String(e)));
+    rec("side-by-side", !!q('[data-testid="preview-b"] img'), "two renderings shown");
+    btnByText("Original")?.click();
+    btnByText("Run Preflight")?.click();
+    await until(() => (q('[data-testid="convert-checks"]')?.textContent ?? "").includes("Pass"), 120000, "preflight checks").catch((e) => rec("preflight-wait", false, String(e)));
+    rec("preflight-ui", (q('[data-testid="convert-checks"]')?.textContent ?? "").length > 20, (q('[data-testid="convert-checks"]')?.textContent ?? "").slice(0, 300));
+  }
+  for (const id of ["preflight", "profiles", "icc", "settings", "history"] as const) {
+    app.screen = id;
+    await sleep(400);
+    rec("screen:" + id, (document.querySelector(".main")?.textContent ?? "").length > 40, id);
+  }
+  app.screen = "settings";
+  await sleep(300);
+  rec("settings-engine-card", (q('[data-testid="engine-card"]')?.textContent ?? "").includes("Ghostscript"), (q('[data-testid="engine-card"]')?.textContent ?? "").slice(0, 200));
+  app.screen = "convert";
+  await sleep(500);
+}
+
+// ---------------------------------------------------------------- missing engine
+async function scMissing(spec: Spec, rec: Rec) {
+  rec("engine-reported-missing", app.engine?.ok === false, app.engine?.error ?? "engine unexpectedly ok");
+  await sleep(300);
+  const banner = q('[data-testid="engine-error"]');
+  rec("banner-shown", !!banner, banner?.textContent ?? "no banner");
+  await addPaths(spec.inputs!);
+  await until(() => app.queue.length === spec.inputs!.length, 15000, "queue");
+  await setupOut(spec);
+  await sleep(300);
+  const btn = q<HTMLButtonElement>('[data-testid="convert"]');
+  rec("convert-disabled", !!btn && btn.disabled, btn ? `disabled=${btn.disabled}` : "no button");
+  // preflight of an existing file (no engine needed unless ink is measured)
+  try {
+    const r = await api.preflight(spec.inputs![0], JSON.parse(JSON.stringify(app.settings!.options)), app.settings!.printerId, "file", false);
+    rec("preflight-without-engine", r.checks.length > 5, `${r.checks.length} checks, readiness ${r.readiness}`);
+  } catch (e) { rec("preflight-without-engine", false, String(e)); }
+  // starting a batch directly must be refused by the backend, not just by the disabled button
+  try {
+    await api.startBatch({ items: [{ id: "x", path: spec.inputs![0], printerId: null }], options: JSON.parse(JSON.stringify(app.settings!.options)), outputDir: spec.outDir, naming: "suffix", suffix: "_c", collision: "number", overwriteApproved: false, concurrency: 1 });
+    rec("backend-refuses-start", false, "start_batch succeeded without an engine");
+  } catch (e) { rec("backend-refuses-start", true, String(e)); }
+  // recovery through the custom engine folder (browse path)
+  if (spec.gsPath) {
+    app.settings!.gsCustomPath = spec.gsPath;
+    scheduleSave();
+    await sleep(900);
+    await refreshEngine();
+    await sleep(300);
+    rec("custom-engine-folder-recovers", app.engine?.ok === true && !q('[data-testid="engine-error"]'), app.engine?.ok ? `${app.engine.engine!.origin} ${app.engine.engine!.exe}` : String(app.engine?.error));
+  }
+}
+
+// ---------------------------------------------------------------- behaviours
+async function scBehaviors(spec: Spec, rec: Rec) {
+  const src = spec.inputs![0];
+  const shaBefore = await api.fileSha256(src);
+  await addPaths([src]);
+  await until(() => app.queue.length === 1, 15000, "queue");
+  await setupOut(spec);
+  const it = app.queue[0];
+  const run1 = async (label: string) => {
+    it.state = "queued"; it.checked = true;
+    await sleep(100);
+    await clickConvert();
+    await until(() => done(it), 120000, label);
+  };
+  app.settings!.collision = "number";
+  await run1("first conversion");
+  let files = await listOut(spec.outDir!);
+  rec("collision-first-output", files.length === 1 && (it.state as string) !== "failed", files.join(", "));
+  await run1("second conversion");
+  files = await listOut(spec.outDir!);
+  rec("collision-number", files.length === 2 && new Set(files).size === 2, `${files.join(", ")} (state ${it.state})`);
+  app.settings!.collision = "fail";
+  await run1("collision fail");
+  const after = await listOut(spec.outDir!);
+  rec("collision-fail", (it.state as string) === "failed" && after.length === 2, `${it.state}: ${it.message}`);
+  app.settings!.collision = "overwrite";
+  it.state = "queued";
+  await sleep(100);
+  await clickConvert();
+  await until(() => !!q('[role="alertdialog"]'), 5000, "overwrite confirmation").catch(() => {});
+  rec("overwrite-asks-first", !!q('[role="alertdialog"]') && (it.state as string) === "queued", "confirmation dialog shown, nothing started yet");
+  btnByText("Cancel", q('[role="alertdialog"]') ?? document)?.click();
+  await sleep(500);
+  rec("overwrite-cancel-keeps-queue", !q('[role="alertdialog"]') && (it.state as string) === "queued" && (await listOut(spec.outDir!)).length === 2, "declining starts nothing");
+  await clickConvert();
+  await until(() => !!q('[role="alertdialog"]'), 5000, "overwrite confirmation 2").catch(() => {});
+  btnByText("Overwrite", q('[role="alertdialog"]') ?? document)?.click();
+  await until(() => done(it), 120000, "overwrite conversion");
+  files = await listOut(spec.outDir!);
+  rec("overwrite-approved", (it.state as string) !== "failed" && files.length === 2, `${it.state}; files ${files.join(", ")}`);
+  app.settings!.collision = "number";
+  // output directory errors
+  for (const [label, dir] of [["output-dir-is-a-file", spec.fileAsDir], ["output-dir-unwritable", spec.badDir]] as const) {
+    if (!dir) continue;
+    app.settings!.outputDir = dir;
+    await until(() => app.conflicts.length === 0, 5000, "validation").catch(() => {});
+    await run1(label);
+    rec(label, (it.state as string) === "failed" && !it.outputPath, `${it.state}: ${it.message}`);
+  }
+  app.settings!.outputDir = spec.outDir!;
+  // source preservation after everything above
+  const shaAfter = await api.fileSha256(src);
+  rec("source-unchanged", shaBefore === shaAfter, `${shaBefore.slice(0, 16)} -> ${shaAfter.slice(0, 16)}`);
+  // open output folder (Explorer); the CI step verifies a window appeared
+  try { await api.openPath(spec.outDir!, false); rec("open-output-folder-call", true, "explorer launched"); } catch (e) { rec("open-output-folder-call", false, String(e)); }
+  // history screen lists the conversions and exposes Report/Open actions
+  app.screen = "history";
+  await sleep(800);
+  const rows = document.querySelectorAll('[data-testid="history"] tbody tr').length;
+  rec("history-rows", rows >= 3, `${rows} rows`);
+  const repBtn = btnByText("Report", q('[data-testid="history"]') ?? document);
+  repBtn?.click();
+  await until(() => (q('[data-testid="report"]')?.textContent ?? "").includes("Source:"), 10000, "report modal").catch(() => {});
+  rec("report-modal", (q('[data-testid="report"]')?.textContent ?? "").includes("unchanged after job"), (q('[data-testid="report"]')?.textContent ?? "").slice(0, 160));
+  app.reportJobId = null;
+  app.screen = "convert";
+  // cancellation of a long job + temp cleanup (CI compares the temp folder before/after)
+  if (spec.book) {
+    app.queue.length = 0;
+    app.selectedId = null;
+    await addPaths([spec.book]);
+    await until(() => app.queue.length === 1, 30000, "book queued");
+    const b = app.queue[0];
+    await sleep(200);
+    await clickConvert();
+    await until(() => b.state === "converting" && b.page > 2, 120000, "book converting");
+    const cancelBtn = q<HTMLButtonElement>(`[aria-label^="Cancel "]`);
+    rec("cancel-button-visible", !!cancelBtn, "per-file cancel while converting");
+    const t0 = Date.now();
+    cancelBtn?.click();
+    await until(() => done(b), 60000, "cancel");
+    rec("cancel-effective", b.state === "canceled", `${b.state} after ${Date.now() - t0} ms: ${b.message}`);
+    await sleep(1500);
+    const outs = await listOut(spec.outDir!);
+    rec("cancel-no-output", !outs.some((n) => n.startsWith("book")), outs.join(", "));
+    // retry after cancel works and can be cancelled again via the batch button
+    await clickConvert();
+    await until(() => b.state === "converting" && b.page > 1, 120000, "retry converting");
+    btnByText("Cancel all")?.click();
+    await until(() => done(b), 60000, "cancel all");
+    rec("cancel-all", b.state === "canceled", b.state);
+  }
+}
+
+// ---------------------------------------------------------------- overlay vs rendered pixels
+async function scOverlay(spec: Spec, rec: Rec) {
+  await addPaths([spec.mixed!]);
+  await until(() => app.queue.length === 1, 15000, "queue");
+  app.selectedId = app.queue[0].id;
+  await sleep(300);
+  const pages = [1, 2, 3, 4, 6];
+  const nextBtn = () => q<HTMLButtonElement>('[aria-label="Next page"]')!;
+  const prevBtn = () => q<HTMLButtonElement>('[aria-label="Previous page"]')!;
+  while (!prevBtn().disabled) prevBtn().click(), await sleep(30);
+  for (let p = 1; p <= 6; p++) {
+    if (pages.includes(p)) {
+      await until(() => { const i = q<HTMLImageElement>(".preview img"); return !!i && i.complete && i.naturalWidth > 0 && !!q(".preview .ov.trim"); }, 30000, "page " + p).catch(() => {});
+      await sleep(250);
+      const img = q<HTMLImageElement>(".preview img")!;
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth; c.height = img.naturalHeight;
+      const g = c.getContext("2d")!;
+      g.drawImage(img, 0, 0);
+      const d = g.getImageData(0, 0, c.width, c.height).data;
+      let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1;
+      for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+        const i = (y * c.width + x) * 4;
+        if (d[i + 2] > 200 && d[i] < 60 && d[i + 1] < 60) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      }
+      const ov = q<HTMLElement>(".preview .ov.trim");
+      const num = (s: string) => parseFloat(s);
+      const exp = { l: (x0 / c.width) * 100, t: (y0 / c.height) * 100, w: ((x1 - x0 + 1) / c.width) * 100, h: ((y1 - y0 + 1) / c.height) * 100 };
+      const got = { l: num(ov!.style.left), t: num(ov!.style.top), w: num(ov!.style.width), h: num(ov!.style.height) };
+      const tol = 1.2;
+      const okb = Math.abs(exp.l - got.l) < tol && Math.abs(exp.t - got.t) < tol && Math.abs(exp.w - got.w) < tol && Math.abs(exp.h - got.h) < tol;
+      rec(`overlay-page-${p}`, okb && x1 > 0, `blue content ${JSON.stringify(exp, (_, v) => (typeof v === "number" ? +v.toFixed(2) : v))} vs overlay ${JSON.stringify(got, (_, v) => (typeof v === "number" ? +v.toFixed(2) : v))} image ${c.width}x${c.height}`);
+    }
+    if (!nextBtn().disabled) { nextBtn().click(); await sleep(300); }
+  }
+}
+
+// ---------------------------------------------------------------- book workload + responsiveness
+async function scBook(spec: Spec, rec: Rec, extra: Record<string, unknown>) {
+  await addPaths([spec.book!]);
+  await until(() => app.queue.length === 1, 60000, "queue");
+  await setupOut(spec);
+  const it = app.queue[0];
+  // event-loop lag and UI round-trip probes while the engine runs
+  let last = performance.now(), maxLag = 0, ticks = 0;
+  const timer = setInterval(() => { const n = performance.now(); maxLag = Math.max(maxLag, n - last - 50); last = n; ticks++; }, 50);
+  const nav: number[] = [];
+  const t0 = performance.now();
+  await clickConvert();
+  while (!done(it) && performance.now() - t0 < 900000) {
+    await sleep(2000);
+    if (isBusy(it)) {
+      const s = performance.now();
+      app.screen = app.screen === "convert" ? "settings" : "convert";
+      await until(() => !!q(app.screen === "settings" ? '[data-testid="engine-card"]' : '[data-testid="queue"]'), 5000, "screen switch").catch(() => {});
+      nav.push(performance.now() - s);
+    }
+  }
+  clearInterval(timer);
+  app.screen = "convert";
+  const wall = performance.now() - t0;
+  rec("book-converted", it.state === "succeeded" || it.state === "warning", `${it.state} ${it.readiness ?? ""} ${it.message}`);
+  extra.responsiveness = { maxEventLoopLagMs: Math.round(maxLag), ticks, screenSwitchMs: nav.map((n) => Math.round(n)), wallMs: Math.round(wall) };
+  rec("ui-responsive-during-conversion", maxLag < 1000 && nav.length > 0 && Math.max(...nav) < 2000, JSON.stringify(extra.responsiveness));
+  if (it.jobId) {
+    const r = await api.report(it.jobId);
+    extra.report = {
+      status: r.status, readiness: r.readiness, elapsedMs: r.elapsedMs, phaseMs: r.phaseMs, sourceUnchanged: r.sourceUnchanged,
+      geometryRemaining: r.geometryRemaining.length, geometryRepairs: r.geometryRepairs.length,
+      sourcePages: r.sourceInspection?.pageCount, outputPages: r.outputInspection?.pageCount,
+      sourceBytes: r.sourceSize, outputBytes: r.outputSize, inkMax: r.ink?.maxTac, outputPath: r.outputPath,
+      checks: r.outputChecks.map((c) => `${c.id}:${c.status}`),
+    };
+    rec("book-report", r.sourceUnchanged && r.geometryRemaining.length === 0 && r.sourceInspection?.pageCount === r.outputInspection?.pageCount, JSON.stringify(extra.report).slice(0, 400));
+  }
+}
+
+// ---------------------------------------------------------------- persistence
+async function scPersistWrite(spec: Spec, rec: Rec) {
+  const s = app.settings!;
+  s.suffix = spec.expect!.suffix!;
+  s.concurrency = spec.expect!.concurrency!;
+  s.outputDir = spec.expect!.outputDir!;
+  setStandard("pdfX3");
+  s.options.tacLimit = spec.expect!.tac ?? null;
+  scheduleSave();
+  await sleep(1500);
+  rec("settings-written", true, `suffix=${s.suffix} concurrency=${s.concurrency} standard=${s.options.standard} tac=${s.options.tacLimit}`);
+}
+async function scPersistCheck(spec: Spec, rec: Rec) {
+  const s = app.settings!, e = spec.expect!;
+  rec("persist-suffix", s.suffix === e.suffix, s.suffix);
+  rec("persist-concurrency", s.concurrency === e.concurrency, String(s.concurrency));
+  rec("persist-output-dir", s.outputDir === e.outputDir, s.outputDir);
+  rec("persist-standard", s.options.standard === "pdfX3", s.options.standard);
+  rec("persist-tac", s.options.tacLimit === (e.tac ?? null), String(s.options.tacLimit));
+  rec("persist-no-startup-warning", app.startupWarnings.length === 0, app.startupWarnings.join(" | "));
+}
+
+// ---------------------------------------------------------------- native drag and drop (an external OLE drag is performed by the CI script)
+async function scDrag(spec: Spec, rec: Rec) {
+  await until(() => app.queue.length >= (spec.inputs?.length ?? 1), 90000, "files dropped by the external drag").catch((e) => rec("drop-wait", false, String(e)));
+  rec("dragdrop-queued", app.queue.length >= (spec.inputs?.length ?? 1), app.queue.map((q) => q.name).join(", "));
 }

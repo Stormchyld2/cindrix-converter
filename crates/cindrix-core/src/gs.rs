@@ -64,8 +64,16 @@ pub fn exe_in_root(root: &Path) -> PathBuf {
 /// `CINDRIX_GS_ROOT` (development/CI only), the bundled directory next to the app.
 pub fn locate(app_dir: &Path, custom: Option<&Path>) -> Result<GsEngine> {
     if let Some(c) = custom.filter(|p| !p.as_os_str().is_empty()) {
+        // Either an engine folder (containing bin/<exe>, lib, Resource) or the executable itself.
+        if c.is_dir() {
+            let exe = exe_in_root(c);
+            if !exe.is_file() {
+                return Err(format!("The chosen Ghostscript folder {} does not contain {}.", c.display(), EXE_REL));
+            }
+            return probe(exe, c.to_path_buf(), "custom");
+        }
         if !c.is_file() {
-            return Err(format!("Configured Ghostscript executable not found: {}", c.display()));
+            return Err(format!("Configured Ghostscript folder or executable not found: {}", c.display()));
         }
         let root = c.parent().and_then(|p| p.parent()).unwrap_or(Path::new(".")).to_path_buf();
         return probe(c.to_path_buf(), root, "custom");
