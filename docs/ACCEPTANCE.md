@@ -36,3 +36,67 @@ Windows rows were verified by workflow run 51993069612 on commit `47acfe5`; Linu
 5. Record final commit, supported modes, unresolved limitations, actual pass/fail matrix and any portable build location privately. No public distribution.
 
 Missing independent verifier is a real limitation, not a failed development activity or reason to fake results. Keep supported conversion modes available with explicit unverified status only where owner-approved and non-strict; strict required verification fails closed.
+
+---
+
+# Phase 2: final verification, remediation and private portable build (2026-12-27)
+
+The phase-1 matrix above is kept unchanged as the historical record. This section adds the phase-2 evidence. Status remains **provisional**; final acceptance and any merge belong to the owner. The branch is unmerged, no pull request and no release exist, and the repository is private (the workflow's first step fails the build if `gh api repos/... .private` is not true).
+
+## Environments and tools
+- Windows: GitHub-hosted runner, Windows Server 2025 build 10.0.26100, WebView2 158.0.4370.61, screen about 1024x768, PowerShell 7. Not a pristine client machine and not a human session.
+- Linux: Ubuntu container, WebKitGTK, Ghostscript 10.08.1 at `/opt/gsroot`.
+- Ghostscript 10.08.1 (official Artifex installer, SHA-256 `e661bfbb...adb8`), veraPDF 1.30.4 (CI only), pypdf (CI only, independent geometry comparison), Rust stable, Tauri 2, Svelte 5.
+- Evidence runs: `52040041142` (commit `c8b8ad1`, all green apart from drag-and-drop) and `52046085363` (commit `e405819`, all green; drag-and-drop still not automatable). The final packaging run is on the final docs-only commit and its ZIP SHA-256 and artifact link are given in the final report and the run's step summary (a document cannot contain its own commit's hash).
+
+## Remediated findings
+1. "Custom engine folder" setting rejected a folder (control ineffective): `gs::locate` now accepts an engine root or an executable; tests added.
+2. No way to give default ICC profiles for untagged RGB/Gray/CMYK content (R03): implemented end to end (UI, options validation, staged by SHA-256, `-sDefault*Profile`), with a test showing the profile takes effect.
+3. Preview lacked a side-by-side view (R06): added.
+4. No font-subset control in the UI: added.
+5. Mixam profile incomplete and partly invented (PDF/X-4 recommendation, grayscale allowance): rebuilt from the authoritative Mixam pages; unstated rules (PDF/X version, ink limit, font embedding) are no longer enforced; hardcover geometry and page-count rules are manual items.
+6. veraPDF failures were swallowed: the error is now captured and reported ("configured but failed to run").
+7. No proof that the published file is the validated file after page-box restoration: `validatedSha256` is recorded and the job fails if it differs from the published SHA-256 (test added).
+8. Release executable loaded the dev URL: `custom-protocol` made a default feature.
+9. Debounced validation could race the batch start: validation is re-run synchronously before start.
+10. Small-screen layout: window 1180x740, minimum 900x600.
+11. Runtime dependencies: the executable now uses a static CRT; Ghostscript's three VC++ runtime DLLs ship app-locally; the verifier fails if absent.
+12. Synthetic book fixture now contains vector art, `/Rotate 90` pages and CropBox/ArtBox pages so the 350-page test exercises geometry.
+
+## Native Windows verification (packaged app extracted from the ZIP, paths with spaces and non-ASCII characters)
+| Item | Result | Evidence |
+|---|---|---|
+| Startup/shutdown, bundled engine detection | Pass | `main`, `missing-engine` scenarios; engine found under `<app>\ghostscript`; clean exit |
+| Missing-engine handling | Pass | Banner, Convert disabled, backend refuses to start a batch, preflight still works, custom engine folder recovers |
+| File selection | Partly | Files added through the app's add-by-path pipeline; the OS file dialog is an owner test |
+| Drag and drop | **Not verified by automation** | Two scripted attempts at a real OLE drag (WinForms drag source over the app window) did not complete on the runner (first: handler scope bug, fixed; second: the modal drag loop was killed by its 40 s guard). The same drop handler path is exercised by the other scenarios, but real drag-and-drop is an **owner test** |
+| Queue, batch conversion, collision rules | Pass | number/fail/overwrite (with confirmation, cancel and approve) in `behaviors` |
+| Cancellation and temp cleanup | Pass | per-file cancel in 158 ms, no output; cancel-all; no `cindrix-*` left in `%TEMP%` |
+| Output directory errors | Pass | output path is a file; unwritable folder; both reported without touching sources |
+| Settings persistence | Pass | `persist-write` then `persist-check` in a second launch |
+| Preview rendering/navigation, rotated-page trim overlay | Pass | trim overlay matches rendered content within 1.2 % on pages 1, 2, 3, 4 (rotated 90) and 6 |
+| Open output folder | Pass | Explorer window observed |
+| Source preservation | Pass | 9 fixtures SHA-256 identical after all scenarios |
+| Human-visible rendering on a client desktop | Owner test | screenshots (JPEG, committed under `docs/evidence`) look correct, but a person has not looked at a real display |
+
+## 350-page workload (Windows, real engine, run 52046085363)
+Conversion with warnings in about 15 s (preflight inspect 0.15 s, Ghostscript 8.1 s, geometry restoration 0.1 s, render comparison 6.6 s). Source 2.4 MB, output 0.51 MB. Peak combined memory about 437 MB (app 65 MB, Ghostscript 74 MB, WebView2 334 MB). UI event-loop lag peaked at 16 ms and screen switches during conversion took 50-64 ms. Independent pypdf comparison: 350 of 350 pages in order, 0 mismatches over 714 boxes, 7 rotated pages preserved, 14 ArtBoxes dropped by design (PDF/X restoration keeps Media/Crop/Trim/Bleed). Source hash unchanged. The output is Unverified for PDF/X by design.
+
+## PDF/A and PDF/X
+- veraPDF 1.30.4 (Windows CI): the adapter returned real PASS verdicts for Ghostscript PDF/A-1b, 2b and 3b outputs, matching direct veraPDF runs on the same bytes; negatives (plain PDF, deliberately damaged PDF/A XMP) were rejected. PDF/A outputs that pass reach Readiness Verified. Status of A05 PDF/A: **verified in CI against veraPDF only**; veraPDF is not bundled and the app still reports PDF/A Unverified when no validator is configured.
+- PDF/X: all approved modes remain available; results stay **Unverified**. No PDF/X validator was written. Metadata, a Ghostscript exit code or structural inspection are never treated as compliance; strict mode still fails closed. Outputs are re-inspected after page-box restoration and the published bytes must equal the validated candidate.
+
+## Printer profiles
+Re-checked against authoritative pages: DriveThruRPG/Lightning Source (re-read 2026-12-27, unchanged). Mixam completed on 2026-12-27 (see GHOSTSCRIPT-RESEARCH.md). Other profiles retain their 2026-12-26 verification dates. Verified rules vs manual items are listed per profile in the app; none is a printer certification.
+
+## Portable package
+ZIP contains the production exe (unsigned), `ghostscript/` (official engine, resources, ICC profiles, app-local VC++ DLLs), `licenses/`, `README-START-HERE.txt`, `BUILD-INFO.json` (source commit, run URL), `CindrixData/`. Verification script result: integrity OK, 631 entries, required entries present, no source or dev files, BUILD-INFO commit matches, bundled Ghostscript 10.08.1 runs from the extracted folder, exe imports only Windows system DLLs. No binary is committed. Delivered only as a private workflow artifact (30-day retention).
+
+## Remaining limitations and owner tests
+1. Real drag-and-drop of files from Explorer onto the window.
+2. The native Open/Save file dialogs and folder chooser.
+3. First launch on a clean Windows 10 and Windows 11 machine with no developer tools: confirm WebView2 present (installer from Microsoft if not), SmartScreen warning (the exe is unsigned: More info, Run anyway), and whether antivirus blocks it. A machine without the VC++ redistributable was not tested, although the needed DLLs ship app-locally.
+4. A person looking at the interface at 100 %, 125 % and 150 % display scaling, and the preview overlays on real artwork.
+5. A real printer proof or upload review with your own files (DriveThruRPG and Mixam in particular); Mixam hardcover geometry and page-count rules are manual.
+6. Independent PDF/X validation of outputs in Acrobat Preflight or the printer's checker.
+7. Real-world large files (hundreds of MB, scanned pages) were not measured; only the synthetic 350-page book was.
