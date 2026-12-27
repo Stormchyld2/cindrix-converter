@@ -54,6 +54,24 @@ Status: initial agreed product direction, with implementation decisions and actu
 - Show the bundled Ghostscript version, executable path, origin (bundled/custom/dev environment), required device availability and validation tool status; actionable errors if the bundled engine is missing or damaged. All tools invoked locally with safe arguments. The app is a self-contained portable folder: engine in `ghostscript/` next to the exe, data in `CindrixData/` next to the exe.
 - Support long book-size documents and a batch of cover/interior files without blocking UI; avoid unbounded memory or excessive parallelism; originals remain untouched.
 
+## R08 — Owner acceptance remediation (Phase 3)
+
+Implemented from the owner's directive; the directive text is `OWNER-DIRECTIVE-3-ACCEPTANCE-REMEDIATION.md`.
+
+- Workflow: maximised start; History Show selects the file in Explorer; `_converted` suffix normalised with sequential ` (N)` numbering; separate source/planned/applied/output/validation findings with stale marking; direct navigation into standalone preflight; whole-configuration validation before any engine start.
+- Convert workspace: three panels, full-height preview, full-screen synchronised comparison. RGB previews are not described as certified CMYK proofs.
+- Colour: bundled, hash-verified ICC library (what is and is not redistributable is in `ICC-PROFILES.md`); compatibility filtering; separate output-intent profile for grayscale content.
+- Corrections: classified Automatic / Owner setting / Source fix / Cannot verify; no upsampling claims, no claim that a BleedBox creates bleed, no encryption bypass.
+- Geometry: owner-specified Trim/Bleed/Crop/Art boxes, metadata only, per-page verified; CropBox changes need explicit authorisation.
+- Quality: Maximum Quality, Print Quality, Balanced, Digital Publication, Screen/Proof, Custom, each showing its real settings and the engine's documented limits.
+- Ink: configured vs measured vs average, worst pages, navigation, heatmap from the same measurement; a check, never a reduction.
+- Fonts: per-font outcome (retained, embedded by engine, substituted, could not embed, prohibited), embedding permissions where the format has them, acknowledgement before substitution.
+- Batch: per-file settings, duplicates, frozen per-job options.
+- Printer profiles: requirements classified Enforced / Advisory / Manual with source and verification date; built-ins are copied, not edited.
+- Recipes: six starters plus owner recipes in JSON, apply/default/import/export/validate.
+- Reports: ten fixed sections, five-way verdict, Markdown/JSON/PDF.
+- Settings: engine and validator status, inventory, build commit, diagnostics, backup/restore/reset, portable check.
+
 ## Non-goals
 
 PDF authoring, layout editing, book assembly, cover/spine design, cloud conversion, PDF OCR, digital signatures, general-purpose Acrobat replacement, Imprint plugin/integration, commercial release, automatic printer submissions, online accounts, database, or custom color conversion engine. Scope expansion needs owner approval.

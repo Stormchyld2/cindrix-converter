@@ -25,3 +25,7 @@ Status: Packages 1–3 implemented 2026-12-26 on `feature/converter-packages-1-3
 ## Deferred / not planned
 
 Remote conversion, OCR, merge/split suite, editor, digital signing, plugin marketplace, cloud, public distribution and Imprint integration are out of scope. Future ideas require owner approval rather than silently entering this plan.
+
+## Phase 3 — owner acceptance remediation (2026-12-27)
+
+Executed from `OWNER-DIRECTIVE-3-ACCEPTANCE-REMEDIATION.md` in the order A, B, D, C, F, E, G, H, I, J, K, L, M with one verified commit per package on `feature/converter-packages-1-3` (see the commit list in the final delivery report). Status per requirement is in `ACCEPTANCE.md` (Phase 3 matrix). Not merged to `main`, no release, repository private.
