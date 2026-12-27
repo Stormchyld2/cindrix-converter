@@ -258,11 +258,12 @@ pub fn output_checks(c: &OutputCtx) -> Vec<CheckResult> {
 
     // output intent
     if std.is_x() || std.is_a() {
-        let want_n = match o.color_mode {
-            ColorMode::Cmyk => 4,
-            ColorMode::Rgb => 3,
-            ColorMode::Gray => 1,
-            ColorMode::Preserve => 0,
+        let want_n = match (&o.output_intent_icc, o.color_mode) {
+            (Some(i), _) => i.components,
+            (None, ColorMode::Cmyk) => 4,
+            (None, ColorMode::Rgb) => 3,
+            (None, ColorMode::Gray) => 1,
+            (None, ColorMode::Preserve) => 0,
         };
         let oi = out.output_intents.first();
         let r = match oi {

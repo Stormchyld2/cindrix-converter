@@ -50,6 +50,7 @@ export const app = $state({
   settings: null as T.Settings | null,
   presets: [] as T.PrinterProfile[],
   icc: [] as T.IccRef[],
+  iccReport: null as T.IccSyncReport | null,
   queue: [] as QueueItem[],
   selectedId: null as string | null,
   running: false,
@@ -106,6 +107,24 @@ export function configIssues(): ConfigIssue[] {
   return out;
 }
 
+/** Non-blocking warnings: manual choices that differ from what the selected printer profile documents (C05). */
+export function configWarnings(): string[] {
+  const s = app.settings;
+  if (!s) return [];
+  const out: string[] = [];
+  const prn = app.presets.find((p) => p.id === s.printerId);
+  const icc = s.options.icc;
+  const hint = prn?.iccHint ?? "";
+  if (prn && icc && hint) {
+    const keys = ["GRACoL", "SWOP", "FOGRA", "CRPC", "sRGB"].filter((k) => hint.toLowerCase().includes(k.toLowerCase()));
+    const sel = `${icc.meta?.name ?? ""} ${icc.description} ${icc.meta?.printingCondition ?? ""}`.toLowerCase();
+    if (keys.length && !keys.some((k) => sel.includes(k.toLowerCase()))) {
+      out.push(`${prn.name} names “${hint}”, but the selected ICC profile is “${icc.meta?.name || icc.description}”. The app does not substitute a printing condition silently: confirm this choice with the printer.`);
+    }
+  }
+  return out;
+}
+
 export function openPreflight(path: string, mode: "source" | "file") {
   app.preflightTarget = { path, mode };
   app.screen = "preflight";
@@ -123,7 +142,9 @@ export async function refreshEngine() {
 }
 export async function refreshIcc() {
   app.icc = await api.iccList();
+  app.iccReport = await api.iccBundleReport();
 }
+const sortIcc = (a: T.IccRef, b: T.IccRef) => Number(!!b.meta?.essential) - Number(!!a.meta?.essential) || (a.meta?.origin === "bundled" ? 0 : 1) - (b.meta?.origin === "bundled" ? 0 : 1);
 export async function refreshPresets() {
   app.presets = await api.presets();
 }
@@ -159,7 +180,7 @@ function matchIcc(mode: T.ColorMode): T.IccRef | null {
   const n = mode === "cmyk" ? 4 : mode === "rgb" ? 3 : mode === "gray" ? 1 : 0;
   if (!n) return null;
   const pref = app.icc.find((p) => p.sha256 === app.settings?.iccDefaultId && p.components === n);
-  return pref ?? app.icc.find((p) => p.components === n) ?? null;
+  return pref ?? [...app.icc].filter((p) => p.components === n && !["link", "abst", "nmcl", "spac"].includes(p.meta?.class ?? "")).sort(sortIcc)[0] ?? null;
 }
 
 export function setStandard(s: T.Standard) {

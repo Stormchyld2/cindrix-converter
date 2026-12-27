@@ -401,6 +401,27 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
         profile_copy = Some(dst);
     }
 
+    // optional separate output-intent profile (gray content under a CMYK/RGB printing condition)
+    let mut intent_copy: Option<PathBuf> = None;
+    if let Some(r) = &o.output_intent_icc {
+        let info = match icc::parse_file(&r.path) {
+            Ok(i) => i,
+            Err(e) => return fail_report(spec, engine, started, t0, JobStatus::Failed, format!("Output-intent profile {}: {}", r.path.display(), e), Some(report)),
+        };
+        if info.sha256 != r.sha256 {
+            return fail_report(spec, engine, started, t0, JobStatus::Failed, "The output-intent ICC profile file changed since it was imported (hash mismatch); re-import it.", Some(report));
+        }
+        let dst = job_dir.join("intent.icc");
+        if let Err(e) = std::fs::copy(&r.path, &dst) {
+            return fail_report(spec, engine, started, t0, JobStatus::Failed, format!("Cannot stage the output-intent profile: {e}"), Some(report));
+        }
+        if icc::sha256_file(&dst).ok().as_deref() != Some(info.sha256.as_str()) {
+            return fail_report(spec, engine, started, t0, JobStatus::Failed, "Staged output-intent profile differs from the selected profile.", Some(report));
+        }
+        src_icc_sha = Some(info.sha256);
+        intent_copy = Some(dst);
+    }
+
     // default source profiles for untagged content (R03): same identity guard, staged to ASCII paths
     let mut source_profiles: Vec<(&'static str, PathBuf)> = Vec::new();
     for (sw, file, want, r) in [
@@ -438,7 +459,7 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
     });
     let plan = build_plan(
         o,
-        &PlanPaths { input: &spec.input, output: &tmp_out, job_dir: &job_dir, prefix_file: &prefix_file, profile_copy: profile_copy.as_deref(), source_profiles: &source_profiles, title: &title },
+        &PlanPaths { input: &spec.input, output: &tmp_out, job_dir: &job_dir, prefix_file: &prefix_file, profile_copy: profile_copy.as_deref(), intent_copy: intent_copy.as_deref(), source_profiles: &source_profiles, title: &title },
     );
     if let Err(e) = std::fs::write(&prefix_file, &plan.prefix_ps) {
         return fail_report(spec, engine, started, t0, JobStatus::Failed, format!("Cannot write job prefix: {e}"), Some(report));

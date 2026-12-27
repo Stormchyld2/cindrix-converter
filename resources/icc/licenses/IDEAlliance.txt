@@ -1,0 +1,8 @@
+Licence text for IDEAlliance / X-Rite profiles (GRACoL, SWOP)
+As recorded in the Debian package 'icc-profiles' 2.1-2 copyright file (debian/copyright), which quotes the profile publishers' licence. Primary sources: https://registry.color.org/profile-registry/GRACoL2006_Coated1v2 and .../SWOP2006_Coated3v2 (both state: may be used, embedded, exchanged, and shared without restriction; may not be altered or sold without written permission of IDEAlliance)
+Checked for Cindrix Converter on 2026-12-27.
+
+This profile is made available by IDEAlliance®, with permission of
+X-Rite, Inc., and may be used, embedded, exchanged, and shared without
+restriction. It may not be altered, or sold without written permission
+of IDEAlliance.

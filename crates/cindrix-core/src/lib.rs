@@ -8,6 +8,7 @@ pub mod fixtures;
 pub mod geometry;
 pub mod gs;
 pub mod icc;
+pub mod iccbundle;
 pub mod naming;
 pub mod remedies;
 pub mod inspect;

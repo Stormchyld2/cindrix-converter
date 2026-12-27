@@ -185,6 +185,11 @@ impl Store {
     /// Rejects anything that is not a valid ICC profile.
     pub fn import_icc(&self, src: &Path) -> Result<crate::options::IccRef> {
         let info = crate::icc::parse_file(src)?;
+        // identical content (same SHA-256) is already registered: keep that entry, bundled or imported
+        let existing: IccLibrary = self.load("icc.json", 1).value;
+        if let Some(p) = existing.profiles.iter().find(|p| p.sha256 == info.sha256 && p.path.is_file()) {
+            return Ok(p.clone());
+        }
         let name: String = src
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())

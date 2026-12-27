@@ -22,17 +22,34 @@ export interface Compression {
   gray: ImageClass;
   mono: ImageClass;
 }
+export interface IccMeta {
+  origin: "bundled" | "imported" | "system" | "";
+  bundledId?: string | null;
+  name: string;
+  class: string;
+  version: string;
+  intendedUse: string;
+  printingCondition?: string | null;
+  source: string;
+  license: string;
+  essential: boolean;
+}
 export interface IccRef {
   path: string;
   sha256: string;
   description: string;
   colorSpace: string;
   components: number;
+  meta?: IccMeta;
 }
+export interface IccCandidate { profile: IccRef; incompatible: string | null }
+export interface NotBundled { id: string; name: string; printingCondition: string; reason: string; source: string; download: string; alternative: string }
+export interface IccSyncReport { dir: string; registered: string[]; updated: string[]; unchanged: number; missing: string[]; rejected: string[]; removed: string[]; notBundled: NotBundled[] }
 export interface Options {
   standard: Standard;
   colorMode: ColorMode;
   icc: IccRef | null;
+  outputIntentIcc?: IccRef | null;
   sourceRgbIcc: IccRef | null;
   sourceGrayIcc: IccRef | null;
   sourceCmykIcc: IccRef | null;

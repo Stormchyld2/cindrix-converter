@@ -152,7 +152,7 @@ fn a07_trim_overwrite_fails_raw_and_passes_after_fix() {
     std::fs::copy(&o.icc.as_ref().unwrap().path, &prof).unwrap();
     let pre = jd.join("pdfx_def.ps");
     let raw_out = jd.join("raw.pdf");
-    let plan = build_plan(&o, &PlanPaths { input: &input, output: &raw_out, job_dir: &jd, prefix_file: &pre, profile_copy: Some(&prof), source_profiles: &[], title: "raw" });
+    let plan = build_plan(&o, &PlanPaths { input: &input, output: &raw_out, job_dir: &jd, prefix_file: &pre, intent_copy: None, profile_copy: Some(&prof), source_profiles: &[], title: "raw" });
     std::fs::write(&pre, &plan.prefix_ps).unwrap();
     let cancel = AtomicBool::new(false);
     let out = gs::run(g, &plan.args, &cancel, None, &mut |_| {}).unwrap();
@@ -888,4 +888,110 @@ fn a03_simultaneous_jobs_never_overwrite_each_other() {
     }
     assert_eq!(std::fs::read_dir(&e.out).unwrap().count(), 4);
     leftovers(&e);
+}
+
+/// Register the bundled profiles into a temporary library, exactly as the app does at launch.
+fn bundled_lib() -> (tempfile::TempDir, Vec<cindrix_core::options::IccRef>) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = cindrix_core::storage::Store::open(dir.path()).unwrap();
+    let icc_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/icc");
+    let rep = cindrix_core::iccbundle::sync(&store, Some(&icc_dir), Some(&gs_root()));
+    assert!(rep.rejected.is_empty() && rep.missing.is_empty(), "{rep:?}");
+    let lib: cindrix_core::storage::IccLibrary = store.load("icc.json", 1).value;
+    (dir, lib.profiles)
+}
+
+fn spaces(r: &ConversionReport) -> std::collections::BTreeSet<String> {
+    r.output_inspection.as_ref().unwrap().pages.iter().flat_map(|p| p.color_spaces.iter().cloned()).collect()
+}
+
+#[test]
+fn c06_every_bundled_profile_converts_and_its_exact_bytes_are_the_output_intent() {
+    use cindrix_core::icc::sha256_file;
+    let g = need_gs!();
+    let (_keep, profiles) = bundled_lib();
+    let e = env();
+    let src = e.fx.join("mixed_color.pdf");
+    let mut tested = 0;
+    for p in &profiles {
+        let (std, mode) = match p.components {
+            4 => (OutputStandard::PdfX4, ColorMode::Cmyk),
+            3 => (OutputStandard::PdfA2b, ColorMode::Rgb),
+            _ => (OutputStandard::PdfA2b, ColorMode::Gray),
+        };
+        let mut o = ConversionOptions { standard: std, color_mode: mode, icc: Some(p.clone()), preserve_transparency: std.allows_transparency(), ..Default::default() };
+        o.reconstruct_missing_trim = false;
+        assert!(o.validate().is_empty(), "{}: {:?}", p.display_name(), o.validate());
+        let r = run(g, &job(&e, &src, o));
+        assert!(r.output_path.is_some(), "{}: {}", p.display_name(), r.status_reason);
+        let oi = &r.output_inspection.as_ref().unwrap().output_intents;
+        assert_eq!(oi.len(), 1, "{}", p.display_name());
+        let embedded = oi[0].profile.as_ref().unwrap_or_else(|| panic!("{}: output intent has no readable profile", p.display_name()));
+        assert_eq!(embedded.sha256, sha256_file(&p.path).unwrap(), "{}: output-intent bytes differ from the selected profile", p.display_name());
+        // mixed RGB/CMYK/gray content ends up in the requested colour model only
+        let sp = spaces(&r);
+        let ok = |s: &String| match mode {
+            ColorMode::Cmyk => s.contains("CMYK") || s.contains("N=4") || s.contains("Gray") || s.contains("N=1"),
+            // Ghostscript leaves DeviceGray content gray under the RGB strategy (documented behaviour); CMYK must not survive
+            ColorMode::Rgb => s.contains("RGB") || s.contains("N=3") || s.contains("Gray") || s.contains("N=1"),
+            _ => s.contains("Gray") || s.contains("N=1"),
+        };
+        assert!(sp.iter().all(ok), "{}: content colour spaces {:?} for {:?}", p.display_name(), sp, mode);
+        if mode == ColorMode::Cmyk {
+            assert!(!sp.iter().any(|s| s.contains("RGB") || s.contains("N=3")), "{}: RGB survived CMYK conversion: {sp:?}", p.display_name());
+        }
+        tested += 1;
+    }
+    assert!(tested >= 11, "only {tested} bundled profiles were exercised");
+}
+
+#[test]
+fn c06_incompatible_profile_configurations_are_rejected_before_any_conversion() {
+    let _g = need_gs!();
+    let (_keep, profiles) = bundled_lib();
+    let by = |n: u8| profiles.iter().find(|p| p.components == n).unwrap().clone();
+    // RGB profile with CMYK mode
+    let o = ConversionOptions { standard: OutputStandard::PdfX4, color_mode: ColorMode::Cmyk, icc: Some(by(3)), ..Default::default() };
+    assert!(o.validate().iter().any(|c| c.field == "icc"), "{:?}", o.validate());
+    // gray profile for PDF/X-1a CMYK
+    let o = ConversionOptions { standard: OutputStandard::PdfX1a, color_mode: ColorMode::Cmyk, icc: Some(by(1)), preserve_transparency: false, ..Default::default() };
+    assert!(!o.validate().is_empty());
+    // the library filter hides what cannot be used
+    let (_k2, lib) = bundled_lib();
+    let l = cindrix_core::storage::IccLibrary { profiles: lib };
+    let ok: Vec<_> = cindrix_core::iccbundle::filter(&l, ColorMode::Gray, OutputStandard::PdfA2b).into_iter().filter(|(_, r)| r.is_none()).collect();
+    assert!(ok.iter().all(|(p, _)| p.components == 1) && ok.len() >= 2);
+}
+
+#[test]
+fn c05_gray_content_under_a_cmyk_or_rgb_output_intent() {
+    use cindrix_core::icc::sha256_file;
+    let g = need_gs!();
+    let (_keep, profiles) = bundled_lib();
+    let named = |id: &str| profiles.iter().find(|p| p.meta.bundled_id.as_deref() == Some(id)).unwrap_or_else(|| panic!("{id}")).clone();
+    let gray = named("gray-gamma-22-cindrix");
+    let e = env();
+    let src = e.fx.join("mixed_color.pdf");
+    for (std, intent, label) in [
+        (OutputStandard::PdfX4, named("gracol2006-coated1"), "X-4 gray content / GRACoL CMYK intent"),
+        (OutputStandard::PdfX3, named("fogra39-iso-coated-v2"), "X-3 gray content / FOGRA39 intent"),
+        (OutputStandard::PdfA2b, named("srgb-icc2014"), "PDF/A-2b gray content / sRGB intent"),
+    ] {
+        let o = ConversionOptions { standard: std, color_mode: ColorMode::Gray, icc: Some(gray.clone()), output_intent_icc: Some(intent.clone()), preserve_transparency: std.allows_transparency(), ..Default::default() };
+        assert!(o.validate().is_empty(), "{label}: {:?}", o.validate());
+        let r = run(g, &job(&e, &src, o));
+        assert!(r.output_path.is_some(), "{label}: {}", r.status_reason);
+        let oi = &r.output_inspection.as_ref().unwrap().output_intents;
+        assert_eq!(oi[0].profile.as_ref().unwrap().sha256, sha256_file(&intent.path).unwrap(), "{label}: wrong intent bytes");
+        assert_eq!(oi[0].profile.as_ref().unwrap().components, intent.components, "{label}");
+        let sp = spaces(&r);
+        assert!(sp.iter().all(|s| s.contains("Gray") || s.contains("N=1")), "{label}: content {sp:?}");
+        assert_eq!(check(&r, "out.intent").status, cindrix_core::types::CheckStatus::Pass, "{label}: {:?}", check(&r, "out.intent"));
+    }
+    // wrong uses are refused before conversion
+    let cmyk = named("gracol2006-coated1");
+    let bad = ConversionOptions { standard: OutputStandard::PdfX4, color_mode: ColorMode::Cmyk, icc: Some(cmyk.clone()), output_intent_icc: Some(cmyk.clone()), ..Default::default() };
+    assert!(bad.validate().iter().any(|c| c.field == "outputIntentIcc"));
+    let bad = ConversionOptions { standard: OutputStandard::PdfX1a, color_mode: ColorMode::Gray, icc: Some(gray), output_intent_icc: Some(named("srgb-icc2014")), preserve_transparency: false, ..Default::default() };
+    assert!(bad.validate().iter().any(|c| c.field == "outputIntentIcc"));
 }

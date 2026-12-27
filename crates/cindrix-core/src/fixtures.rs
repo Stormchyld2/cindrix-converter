@@ -181,6 +181,15 @@ fn bleed_page(
 
 /// Alternating odd/even asymmetric trim: odd pages have the binding margin on
 /// the left, even pages on the right (the documented failing case).
+/// Four pages with pure RGB, pure CMYK, pure gray and all three on one page (colour-space handling, Package C06).
+pub fn mixed_color() -> Vec<u8> {
+    let page = |c: &str| PageSpec::new([0.0, 0.0, 612.0, 792.0], c.to_string()).resources("").extra("/TrimBox [9 9 603 783] /BleedBox [0 0 612 792]");
+    let rgb = "0.9 0.2 0.1 rg 60 400 200 200 re f 0.1 0.4 0.9 rg 300 400 200 200 re f\n";
+    let cmyk = "0.8 0.1 0.0 0.1 k 60 100 200 200 re f 0.0 0.9 0.9 0.0 k 300 100 200 200 re f\n";
+    let gray = "0.35 g 60 100 200 200 re f 0.7 g 300 100 200 200 re f 0 G 4 w 60 650 400 0 re S\n";
+    build_document(&[page(rgb), page(cmyk), page(gray), page(&format!("{rgb}{cmyk}{gray}"))], |_| {})
+}
+
 pub fn geometry_alternating() -> Vec<u8> {
     let (w, h) = (450.0, 650.0);
     let pages: Vec<PageSpec> = (0..4)
@@ -428,5 +437,6 @@ pub fn write_all(dir: &Path) -> Vec<PathBuf> {
         write(dir, "transparency.pdf", &transparency()),
         write(dir, "ink_patches.pdf", &ink_patches()),
         write(dir, "black_text.pdf", &black_text()),
+        write(dir, "mixed_color.pdf", &mixed_color()),
     ]
 }

@@ -22,6 +22,9 @@ Copy-Item $exePath (Join-Path $out "CindrixConverter.exe")
 Copy-Item -Recurse (Join-Path $root "ghostscript") (Join-Path $out "ghostscript")
 New-Item -ItemType Directory (Join-Path $out "licenses") | Out-Null
 Copy-Item (Join-Path $root "ghostscript\doc\COPYING") (Join-Path $out "licenses\Ghostscript-AGPL-3.0.txt")
+# redistributable ICC profiles + manifest + licence texts (Package C); registered automatically at first launch
+Copy-Item -Recurse (Join-Path $root "resources\icc") (Join-Path $out "icc")
+Copy-Item (Join-Path $root "docs\ICC-PROFILES.md") (Join-Path $out "licenses\ICC-PROFILES.md")
 Copy-Item (Join-Path $root "THIRD-PARTY-NOTICES.md") (Join-Path $out "licenses\THIRD-PARTY-NOTICES.md")
 # Cargo licence inventory (names/versions/licences of the Rust crates compiled into the exe)
 if (Test-Path (Join-Path $root "portable-licenses.txt")) { Copy-Item (Join-Path $root "portable-licenses.txt") (Join-Path $out "licenses\Rust-and-npm-dependencies.txt") }

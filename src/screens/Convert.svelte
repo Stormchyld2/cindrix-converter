@@ -1,8 +1,8 @@
 <script lang="ts">
   import { api, pickPdfs, pickFolder, pickFile } from "../lib/api";
-  import { app, configIssues, openPreflight, addPaths, ingest, removeItem, moveItem, clearAll, clearCompleted, pendingItems, startConvert, cancelAll, retry, isBusy, runItemPreflight, selected, setStandard, setColorMode, setPrinter, scheduleSave, toast, errText, refreshIcc, printer } from "../lib/state.svelte";
+  import { app, configIssues, configWarnings, openPreflight, addPaths, ingest, removeItem, moveItem, clearAll, clearCompleted, pendingItems, startConvert, cancelAll, retry, isBusy, runItemPreflight, selected, setStandard, setColorMode, setPrinter, scheduleSave, toast, errText, refreshIcc, printer } from "../lib/state.svelte";
   import { bytes, standardLabel, compressionFor, readinessText } from "../lib/format";
-  import type { Standard, ColorMode } from "../lib/types";
+  import type { Standard, ColorMode, IccCandidate } from "../lib/types";
   import Preview from "../components/Preview.svelte";
   import ChecksList from "../components/ChecksList.svelte";
   import CompressionModal from "../components/CompressionModal.svelte";
@@ -42,7 +42,23 @@
     if (!f) return;
     try { const r = await api.iccImport(f); await refreshIcc(); o.icc = r; scheduleSave(); toast("info", `Imported ${r.description}`); } catch (e) { toast("error", errText(e)); }
   }
-  const iccChoices = $derived(app.icc.filter((p) => (o.colorMode === "cmyk" ? p.components === 4 : o.colorMode === "rgb" ? p.components === 3 : o.colorMode === "gray" ? p.components === 1 : true)));
+  let cands = $state<IccCandidate[]>([]);
+  $effect(() => { const m = o.colorMode, st = o.standard; app.icc.length; api.iccCandidates(m, st).then((c) => (cands = c)).catch(() => (cands = [])); });
+  let intentCands = $state<IccCandidate[]>([]);
+  const needsIntent = $derived(o.colorMode === "gray" && o.standard !== "pdf");
+  $effect(() => {
+    if (!needsIntent) { intentCands = []; return; }
+    const st = o.standard; app.icc.length;
+    Promise.all([api.iccCandidates("cmyk", st), api.iccCandidates("rgb", st)]).then(([a, b]) => (intentCands = [...a, ...b].filter((c) => !c.incompatible))).catch(() => (intentCands = []));
+  });
+  function chooseIntent(e: Event) {
+    const v = (e.target as HTMLSelectElement).value;
+    o.outputIntentIcc = app.icc.find((p) => p.sha256 === v) ?? null;
+    scheduleSave();
+  }
+  const iccChoices = $derived(cands.filter((c) => !c.incompatible || c.profile.sha256 === o.icc?.sha256));
+  const hidden = $derived(cands.filter((c) => c.incompatible).length);
+  const warns = $derived(configWarnings());
   function chooseIcc(e: Event) {
     const v = (e.target as HTMLSelectElement).value;
     o.icc = app.icc.find((p) => p.sha256 === v) ?? null;
@@ -144,8 +160,16 @@
       <div class="row"><label for="icc">ICC Profile</label>
         <select id="icc" value={o.icc?.sha256 ?? ""} onchange={chooseIcc} disabled={o.colorMode === "preserve"}>
           <option value="">{o.colorMode === "preserve" ? "– not used –" : "– none selected –"}</option>
-          {#each iccChoices as p}<option value={p.sha256}>{p.description}</option>{/each}
+          {#each iccChoices as c}<option value={c.profile.sha256} disabled={!!c.incompatible}>{c.profile.meta?.name || c.profile.description}{c.profile.meta?.origin === "bundled" ? "" : " (imported)"}{c.incompatible ? ` — incompatible: ${c.incompatible}` : ""}</option>{/each}
         </select><button class="icon" aria-label="Import ICC profile" onclick={pickIcc}>📁</button></div>
+      {#if needsIntent}
+        <div class="row"><label for="oi">Output intent</label>
+          <select id="oi" data-testid="intent" value={o.outputIntentIcc?.sha256 ?? ""} onchange={chooseIntent}>
+            <option value="">Same as the gray profile{o.standard.startsWith("pdfX") ? " (a gray output intent is unusual for print: choose the printing condition)" : ""}</option>
+            {#each intentCands as c}<option value={c.profile.sha256}>{c.profile.meta?.name || c.profile.description}</option>{/each}
+          </select></div>
+        <div class="hint" style="margin:-4px 0 8px 138px">Grayscale content under a CMYK/RGB printing condition: the content stays DeviceGray, the embedded output intent is the profile chosen here.</div>
+      {/if}
       <div class="row"><label for="comp">Compression</label>
         <select id="comp" value={o.compression.preset} onchange={chooseComp}>
           <option value="lossless">Lossless (no downsampling)</option><option value="balanced">Balanced (Print Quality)</option><option value="small">Small file</option><option value="custom">Custom…</option>
@@ -162,7 +186,9 @@
         {#if o.tacLimit != null}<input type="number" style="width:80px" min="100" max="400" bind:value={o.tacLimit} onchange={scheduleSave} aria-label="TAC limit" /><span class="hint">% (checked, not altered)</span>{/if}</div>
       <div class="row check"><label><input type="checkbox" bind:checked={o.strict} onchange={scheduleSave} /> Strict mode (block output on failed checks)</label></div>
       {#if !o.strict}<div class="row check"><label><input type="checkbox" bind:checked={o.allowUnverifiedOutput} onchange={scheduleSave} /> Publish failed output as “-UNVERIFIED”</label></div>{/if}
+      {#if hidden}<div class="hint">{hidden} library profile(s) are hidden because they do not fit the colour mode or output standard.</div>{/if}
       {#each app.conflicts as c}<div class="err" role="alert">⚠ {c.message}</div>{/each}
+      {#each warns as w}<div class="warnline" role="status">⚠ {w}</div>{/each}
       {#if prof}<details style="margin-top:8px"><summary class="hint">Profile notes {prof.sources.length ? `(${prof.sources.length} printer source(s), last verified ${prof.sources[0].verifiedOn})` : "(generic profile, not tied to a specific printer)"}</summary>
         {#each prof.notes as n}<div class="hint">• {n}</div>{/each}
         {#each prof.unautomatable as n}<div class="hint">• Not machine-checkable: {n}</div>{/each}</details>{/if}

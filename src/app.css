@@ -113,3 +113,6 @@ pre { background: #0a0d13; border: 1px solid var(--line); padding: 8px; overflow
 .issues { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; padding: 6px 12px; background: #3a1d1d; border-top: 1px solid var(--bad); color: #ffc7c7; }
 .issue { display: inline-flex; gap: 6px; align-items: center; }
 @media (max-width: 1100px) { .panels { grid-template-columns: minmax(280px,1fr) minmax(320px,1.1fr); } .panels > section:last-child { grid-column: 1 / -1; min-height: 420px; } }
+
+.warnline { color: #f1d58c; font-size: 12px; margin: 4px 0; }
+.note { padding: 6px 8px; border-radius: 5px; border: 1px solid var(--warn); color: #f1d58c; background: #3a311a; font-size: 12px; margin-bottom: 8px; }

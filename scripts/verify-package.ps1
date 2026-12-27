@@ -17,7 +17,7 @@ $z.Dispose()
 Check "zip entries all readable (CRC verified while inflating)" ($bad -eq 0) "$($names.Count) entries, $bytes bytes inflated"
 $need = @("CindrixConverter/CindrixConverter.exe", "CindrixConverter/ghostscript/bin/gswin64c.exe", "CindrixConverter/ghostscript/bin/gsdll64.dll",
   "CindrixConverter/ghostscript/lib/", "CindrixConverter/ghostscript/Resource/", "CindrixConverter/ghostscript/iccprofiles/", "CindrixConverter/ghostscript/doc/COPYING",
-  "CindrixConverter/licenses/Ghostscript-AGPL-3.0.txt", "CindrixConverter/licenses/THIRD-PARTY-NOTICES.md", "CindrixConverter/README-START-HERE.txt", "CindrixConverter/BUILD-INFO.json", "CindrixConverter/CindrixData/README.txt")
+  "CindrixConverter/licenses/Ghostscript-AGPL-3.0.txt", "CindrixConverter/licenses/THIRD-PARTY-NOTICES.md", "CindrixConverter/licenses/ICC-PROFILES.md", "CindrixConverter/icc/MANIFEST.json", "CindrixConverter/icc/GRACoL2006_Coated1v2.icc", "CindrixConverter/icc/SWOP2006_Coated3v2.icc", "CindrixConverter/icc/ISOcoated_v2_eci.icc", "CindrixConverter/icc/CindrixGrayGamma22.icc", "CindrixConverter/icc/sRGB2014.icc", "CindrixConverter/icc/eciRGB_v2.icc", "CindrixConverter/icc/licenses/IDEAlliance.txt", "CindrixConverter/icc/licenses/ECI-Heidelberg.txt", "CindrixConverter/README-START-HERE.txt", "CindrixConverter/BUILD-INFO.json", "CindrixConverter/CindrixData/README.txt")
 foreach ($n in $need) { Check "contains $n" ([bool]($names | Where-Object { $_ -eq $n -or ($n.EndsWith("/") -and $_.StartsWith($n)) } | Select-Object -First 1)) }
 Check "no source/dev files shipped" (-not ($names | Where-Object { $_ -match "\.(rs|ts|svelte|pdb)$|node_modules|/target/|\.env" } | Select-Object -First 1))
 

@@ -60,6 +60,15 @@ export async function selftestRun() {
       const win = app.info!.platform.toLowerCase().includes("windows");
       rec("window-maximized-visible", wi.visible && !wi.minimized && (wi.maximized || !win), JSON.stringify(wi) + (win ? "" : " (non-Windows: maximize needs a window manager, only verified on Windows)"));
     } catch (e) { rec("window-maximized-visible", false, String(e)); }
+    try {
+      const rep = await api.iccBundleReport();
+      const lib = await api.iccList();
+      const bundled = lib.filter((p) => p.meta?.origin === "bundled");
+      extra.iccBundle = { registered: bundled.length, rejected: rep.rejected, missing: rep.missing, notBundled: rep.notBundled.map((n) => n.id) };
+      const need = (spec.scenario === "missing-engine") ? 7 : 11;
+      const cs = new Set(bundled.map((p) => p.components));
+      rec("icc-bundled-registered", rep.rejected.length === 0 && bundled.length >= need && cs.has(1) && cs.has(3) && cs.has(4), `${bundled.length} bundled profiles registered; rejected ${rep.rejected.length}; unavailable ${rep.missing.length}`);
+    } catch (e) { rec("icc-bundled-registered", false, String(e)); }
     const sc = spec.scenario ?? "main";
     if (spec.icc && sc !== "missing-engine" && sc !== "persist-check") {
       const r = await api.iccImport(spec.icc);

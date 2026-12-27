@@ -28,6 +28,7 @@ pub struct AppState {
     jobs: Mutex<HashMap<String, Arc<AtomicBool>>>,
     batch_cancel: Mutex<Arc<AtomicBool>>,
     inspect_cache: Mutex<HashMap<String, Arc<PdfInspection>>>,
+    icc_sync: Mutex<cindrix_core::iccbundle::SyncReport>,
 }
 
 fn s<E: std::fmt::Display>(e: E) -> String {
@@ -123,15 +124,56 @@ struct SettingsBundle {
     startup_warnings: Vec<String>,
 }
 
+/// Register the bundled ICC profiles (idempotent, hash-verified). Runs at launch and when the engine location changes.
+fn resync_icc(st: &AppState) {
+    let gs_root = locate_engine(st).ok().map(|e| e.root.clone());
+    let dir = cindrix_core::iccbundle::locate_dir(&st.app_dir);
+    let rep = cindrix_core::iccbundle::sync(&st.store, dir.as_deref(), gs_root.as_deref());
+    selftest_log(&format!("icc sync: registered {} updated {} unchanged {} missing {} rejected {}", rep.registered.len(), rep.updated.len(), rep.unchanged, rep.missing.len(), rep.rejected.len()));
+    *st.icc_sync.lock().unwrap() = rep;
+}
+
+fn refreshed(st: &AppState, mut o: ConversionOptions) -> ConversionOptions {
+    let lib = st.store.load::<IccLibrary>("icc.json", 1).value;
+    cindrix_core::iccbundle::refresh_options(&mut o, &lib);
+    o
+}
+
+#[tauri::command]
+fn icc_bundle_report(st: State<AppState>) -> cindrix_core::iccbundle::SyncReport {
+    st.icc_sync.lock().unwrap().clone()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IccCandidate {
+    profile: IccRef,
+    incompatible: Option<String>,
+}
+
+/// Library profiles with the reason each one cannot be used for the chosen colour mode and standard.
+#[tauri::command]
+fn icc_candidates(st: State<AppState>, mode: cindrix_core::options::ColorMode, standard: cindrix_core::options::OutputStandard) -> Vec<IccCandidate> {
+    let lib = st.store.load::<IccLibrary>("icc.json", 1).value;
+    cindrix_core::iccbundle::filter(&lib, mode, standard).into_iter().map(|(p, r)| IccCandidate { profile: p.clone(), incompatible: r }).collect()
+}
+
 #[tauri::command]
 fn get_settings(st: State<AppState>) -> SettingsBundle {
     let l = st.store.load::<AppSettings>("settings.json", SETTINGS_SCHEMA);
-    SettingsBundle { settings: l.value, warning: l.warning, startup_warnings: st.data_warnings.lock().unwrap().clone() }
+    let mut v = l.value;
+    v.options = refreshed(&st, v.options);
+    SettingsBundle { settings: v, warning: l.warning, startup_warnings: st.data_warnings.lock().unwrap().clone() }
 }
 
 #[tauri::command]
 fn save_settings(st: State<AppState>, settings: AppSettings) -> Result<(), String> {
-    st.store.save("settings.json", SETTINGS_SCHEMA, &settings)
+    let engine_moved = st.store.load::<AppSettings>("settings.json", SETTINGS_SCHEMA).value.gs_custom_path != settings.gs_custom_path;
+    st.store.save("settings.json", SETTINGS_SCHEMA, &settings)?;
+    if engine_moved {
+        resync_icc(&st);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -195,12 +237,28 @@ fn icc_list(st: State<AppState>) -> Vec<IccRef> {
 }
 
 #[tauri::command]
-fn icc_import(st: State<AppState>, path: String) -> Result<IccRef, String> {
-    st.store.import_icc(Path::new(&path))
+fn icc_import(st: State<AppState>, path: String, origin: Option<String>) -> Result<IccRef, String> {
+    // validated and hashed before registration; identical content is never registered twice
+    let r = st.store.import_icc(Path::new(&path))?;
+    let mut lib = st.store.load::<IccLibrary>("icc.json", 1).value;
+    if let Some(e) = lib.profiles.iter_mut().find(|p| p.sha256 == r.sha256) {
+        if e.meta.origin != "bundled" {
+            e.meta.origin = if origin.as_deref() == Some("system") { "system".into() } else { "imported".into() };
+            e.meta.source = path.clone();
+        }
+        let out = e.clone();
+        st.store.save("icc.json", 1, &lib)?;
+        return Ok(out);
+    }
+    Ok(r)
 }
 
 #[tauri::command]
 fn icc_remove(st: State<AppState>, sha256: String) -> Result<(), String> {
+    let lib = st.store.load::<IccLibrary>("icc.json", 1).value;
+    if lib.profiles.iter().any(|p| p.sha256 == sha256 && p.meta.origin == "bundled") {
+        return Err("Bundled profiles cannot be removed: they are part of the application and are registered again at every start. Imported profiles can be removed.".into());
+    }
     st.store.remove_icc(&sha256)
 }
 
@@ -476,6 +534,13 @@ struct ProgressEvent {
 #[tauri::command]
 fn start_batch(app: AppHandle, st: State<AppState>, req: BatchRequest) -> Result<(), String> {
     selftest_log(&format!("start_batch items={} out={}", req.items.len(), req.output_dir));
+    let mut req = req;
+    req.options = refreshed(&st, req.options.clone());
+    for it in req.items.iter_mut() {
+        if let Some(o) = it.options.take() {
+            it.options = Some(refreshed(&st, o));
+        }
+    }
     let engine = locate_engine(&st)?;
     engine.require_ready()?;
     if req.output_dir.trim().is_empty() {
@@ -786,7 +851,9 @@ pub fn run() {
         jobs: Mutex::new(HashMap::new()),
         batch_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
         inspect_cache: Mutex::new(HashMap::new()),
+        icc_sync: Mutex::new(Default::default()),
     };
+    resync_icc(&state);
     // validate persisted files early so recovery warnings reach the UI
     {
         let mut w = state.data_warnings.lock().unwrap();
@@ -833,6 +900,8 @@ pub fn run() {
             export_preset,
             import_preset,
             icc_list,
+            icc_bundle_report,
+            icc_candidates,
             icc_import,
             icc_remove,
             icc_inspect,

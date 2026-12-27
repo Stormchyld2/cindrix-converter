@@ -199,7 +199,26 @@ pub enum BlackPreservation {
 }
 
 /// Reference to a profile in the local library (copied bytes are verified by hash).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+/// Library metadata of a registered profile (Package C04). All optional so that older settings/recipes still load.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IccMeta {
+    /// `bundled` (shipped with the app or Ghostscript), `imported` (owner added), `system` (imported from the OS colour folder).
+    pub origin: String,
+    pub bundled_id: Option<String>,
+    /// Human-readable name.
+    pub name: String,
+    /// ICC device class: prtr, mntr, scnr, spac, abst, link, nmcl.
+    pub class: String,
+    pub version: String,
+    pub intended_use: String,
+    pub printing_condition: Option<String>,
+    pub source: String,
+    pub license: String,
+    pub essential: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct IccRef {
     pub path: PathBuf,
@@ -207,6 +226,8 @@ pub struct IccRef {
     pub description: String,
     pub color_space: String,
     pub components: u8,
+    #[serde(default)]
+    pub meta: IccMeta,
 }
 
 impl IccRef {
@@ -217,7 +238,12 @@ impl IccRef {
             description: i.description.clone(),
             color_space: i.color_space.clone(),
             components: i.components,
+            meta: IccMeta { origin: "imported".into(), name: i.description.clone(), class: i.class.clone(), version: i.version.clone(), ..Default::default() },
         }
+    }
+    /// Name to show: the human name, else the embedded description.
+    pub fn display_name(&self) -> &str {
+        if self.meta.name.is_empty() { &self.description } else { &self.meta.name }
     }
 }
 
@@ -227,6 +253,11 @@ pub struct ConversionOptions {
     pub standard: OutputStandard,
     pub color_mode: ColorMode,
     /// Destination/output-intent profile.
+    /// Optional separate printing condition for the output intent (Package C05). Only meaningful when the content is
+    /// converted to grayscale: DeviceGray content is valid under a CMYK (or RGB for PDF/A) output intent, so the
+    /// intent profile need not have the content's component count. `icc` stays the content-conversion profile.
+    #[serde(default)]
+    pub output_intent_icc: Option<IccRef>,
     pub icc: Option<IccRef>,
     /// Profiles assumed for untagged DeviceRGB / DeviceGray / DeviceCMYK source content (R03). None = engine defaults.
     #[serde(default)]
@@ -270,6 +301,7 @@ impl Default for ConversionOptions {
             standard: OutputStandard::PdfX4,
             color_mode: ColorMode::Cmyk,
             icc: None,
+            output_intent_icc: None,
             source_rgb_icc: None,
             source_gray_icc: None,
             source_cmyk_icc: None,
@@ -320,7 +352,7 @@ impl ConversionOptions {
         }
         let s = self.standard;
         if s.is_x() || s.is_a() {
-            if self.icc.is_none() && s.is_x() {
+            if self.icc.is_none() && self.output_intent_icc.is_none() && s.is_x() {
                 v.push(c("icc", format!("{} requires an output-intent ICC profile. Import or choose a profile; no default printing condition is invented.", s.label())));
             }
             if self.color_mode == ColorMode::Preserve && s.is_x() {
@@ -348,13 +380,31 @@ impl ConversionOptions {
                 }
             }
         }
+        if let Some(oi) = &self.output_intent_icc {
+            if !(s.is_x() || s.is_a()) {
+                v.push(c("outputIntentIcc", "A separate output-intent profile only applies to PDF/X and PDF/A output."));
+            } else if self.color_mode != ColorMode::Gray {
+                v.push(c("outputIntentIcc", "A separate output-intent profile is only used when content is converted to grayscale. For CMYK or RGB output the content profile is the output intent: clear the separate output intent."));
+            } else {
+                let ok_n = match s {
+                    OutputStandard::PdfX1a => oi.components == 4,
+                    _ => oi.components == 4 || oi.components == 3,
+                };
+                if !ok_n {
+                    v.push(c("outputIntentIcc", format!("{} needs a {} output-intent profile, but '{}' has {} components.", s.label(), if s == OutputStandard::PdfX1a { "CMYK" } else { "CMYK or RGB" }, oi.description, oi.components)));
+                }
+                if matches!(oi.meta.class.as_str(), "link" | "abst" | "nmcl" | "spac") {
+                    v.push(c("outputIntentIcc", format!("'{}' is a '{}' profile and cannot be an output intent.", oi.description, oi.meta.class)));
+                }
+            }
+        }
         if self.preserve_transparency && !s.allows_transparency() {
             v.push(c("preserveTransparency", format!("{} does not permit live transparency; transparency will have to be flattened. Turn off 'Preserve Transparency' to flatten explicitly.", s.label())));
         }
-        if s.is_a() && self.color_mode == ColorMode::Gray && self.icc.is_none() {
+        if s.is_a() && self.color_mode == ColorMode::Gray && self.icc.is_none() && self.output_intent_icc.is_none() {
             v.push(c("icc", "PDF/A with grayscale output needs a gray profile."));
         }
-        if s.is_a() && self.icc.is_none() && self.color_mode != ColorMode::Preserve {
+        if s.is_a() && self.icc.is_none() && self.output_intent_icc.is_none() && self.color_mode != ColorMode::Preserve {
             v.push(c("icc", "PDF/A output needs an output-intent ICC profile matching the colour mode."));
         }
         if s.is_a() && self.color_mode == ColorMode::Preserve {
@@ -406,6 +456,8 @@ pub struct PlanPaths<'a> {
     pub job_dir: &'a Path,
     pub prefix_file: &'a Path,
     pub profile_copy: Option<&'a Path>,
+    /// Staged copy of the separate output-intent profile, when one is selected (otherwise `profile_copy` is the intent).
+    pub intent_copy: Option<&'a Path>,
     /// Staged ASCII-path copies of the default source profiles: (Ghostscript switch, path).
     pub source_profiles: &'a [(&'static str, PathBuf)],
     pub title: &'a str,
@@ -469,6 +521,11 @@ pub fn build_plan(o: &ConversionOptions, p: &PlanPaths) -> Plan {
         a.push(x);
         let mut perm = OsString::from("--permit-file-read=");
         perm.push(pc);
+        a.push(perm);
+    }
+    if let Some(ic) = p.intent_copy {
+        let mut perm = OsString::from("--permit-file-read=");
+        perm.push(ic);
         a.push(perm);
     }
     for (sw, path) in p.source_profiles {
@@ -584,7 +641,8 @@ pub fn build_plan(o: &ConversionOptions, p: &PlanPaths) -> Plan {
 
 fn x_def(o: &ConversionOptions, p: &PlanPaths) -> String {
     let std = o.standard;
-    let icc = o.icc.as_ref();
+    let icc = o.output_intent_icc.as_ref().or(o.icc.as_ref());
+    let intent_file = p.intent_copy.or(p.profile_copy);
     let n = icc.map(|i| i.components).unwrap_or(4);
     let desc = icc.map(|i| i.description.clone()).filter(|d| !d.is_empty()).unwrap_or_else(|| "custom".into());
     let mut s = String::new();
@@ -593,7 +651,7 @@ fn x_def(o: &ConversionOptions, p: &PlanPaths) -> String {
         ps_string(std.gts_pdfx_version().unwrap()),
         ps_string(p.title)
     ));
-    if let Some(pc) = p.profile_copy {
+    if let Some(pc) = intent_file {
         s.push_str("[/_objdef {icc_PDFX} /type /stream /OBJ pdfmark\n");
         s.push_str(&format!("[{{icc_PDFX}} << /N {} >> /PUT pdfmark\n", n));
         s.push_str(&format!("[{{icc_PDFX}} {} (r) file /PUT pdfmark\n", ps_string(&pc.to_string_lossy())));
@@ -606,18 +664,20 @@ fn x_def(o: &ConversionOptions, p: &PlanPaths) -> String {
         ps_string(&desc),
         ps_string(&desc),
         ps_string(&desc),
-        if p.profile_copy.is_some() { "/DestOutputProfile {icc_PDFX}" } else { "" }
+        if intent_file.is_some() { "/DestOutputProfile {icc_PDFX}" } else { "" }
     ));
     s.push_str("[{Catalog} <</OutputIntents [ {OutputIntent_PDFX} ]>> /PUT pdfmark\n");
     s
 }
 
 fn a_def(o: &ConversionOptions, p: &PlanPaths) -> String {
-    let n = o.icc.as_ref().map(|i| i.components).unwrap_or(3);
-    let desc = o.icc.as_ref().map(|i| i.description.clone()).filter(|d| !d.is_empty()).unwrap_or_else(|| "custom".into());
+    let icc = o.output_intent_icc.as_ref().or(o.icc.as_ref());
+    let intent_file = p.intent_copy.or(p.profile_copy);
+    let n = icc.map(|i| i.components).unwrap_or(3);
+    let desc = icc.map(|i| i.description.clone()).filter(|d| !d.is_empty()).unwrap_or_else(|| "custom".into());
     let mut s = String::new();
     s.push_str(&format!("[ /Title {} /DOCINFO pdfmark\n", ps_string(p.title)));
-    if let Some(pc) = p.profile_copy {
+    if let Some(pc) = intent_file {
         s.push_str("[/_objdef {icc_PDFA} /type /stream /OBJ pdfmark\n");
         s.push_str(&format!("[{{icc_PDFA}} << /N {} >> /PUT pdfmark\n", n));
         s.push_str(&format!("[{{icc_PDFA}} {} (r) file /PUT pdfmark\n", ps_string(&pc.to_string_lossy())));
@@ -637,7 +697,7 @@ mod tests {
     use super::*;
 
     fn icc(n: u8) -> IccRef {
-        IccRef { path: "/x.icc".into(), sha256: "00".into(), description: "Test".into(), color_space: "CMYK".into(), components: n }
+        IccRef { meta: Default::default(), path: "/x.icc".into(), sha256: "00".into(), description: "Test".into(), color_space: "CMYK".into(), components: n }
     }
 
     #[test]
@@ -679,6 +739,7 @@ mod tests {
                 job_dir: Path::new("/tmp/j"),
                 prefix_file: Path::new("/tmp/j/pdfx_def.ps"),
                 profile_copy: Some(Path::new("/tmp/j/profile.icc")),
+                intent_copy: None,
                 source_profiles: &[],
                 title: "T (x)",
             },
