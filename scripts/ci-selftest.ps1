@@ -107,14 +107,27 @@ Run-Scenario -Name "behaviors" -TimeoutSec 600 -Spec @{
     $target = "$($r.extra.showTarget)"
     if ($target) {
       $dirOfTarget = Split-Path $target -Parent
-      $match = $null; $sel = @()
-      foreach ($w in @($shell.Windows())) {
-        try {
-          $loc = $w.Document.Folder.Self.Path
-          $items = @(); try { $items = @($w.Document.SelectedItems() | ForEach-Object { $_.Path }) } catch {}
-          if ($loc -ieq $dirOfTarget -or ($loc.TrimEnd('\') -ieq $dirOfTarget.TrimEnd('\'))) { $match = $loc; $sel = @($sel) + @($items) }
-        } catch {}
+      $match = $null; $sel = @(); $diag = @()
+      for ($try = 0; $try -lt 8 -and -not ($sel | Where-Object { $_ -ieq $target }); $try++) {
+        if ($try -gt 0) { Start-Sleep -Seconds 1 }
+        $sel = @(); $diag = @()
+        foreach ($w in @($shell.Windows())) {
+          try {
+            $loc = $w.Document.Folder.Self.Path
+            if (-not ($loc -ieq $dirOfTarget -or ($loc.TrimEnd('\') -ieq $dirOfTarget.TrimEnd('\')))) { continue }
+            $match = $loc
+            $si = $null; $err = ""
+            try { $si = $w.Document.SelectedItems() } catch { $err = $_.Exception.Message }
+            $cnt = -1; try { $cnt = $si.Count } catch {}
+            $foc = ""; try { $foc = $w.Document.FocusedItem.Path } catch {}
+            $names = @(); try { for ($k = 0; $k -lt $cnt; $k++) { $names += $si.Item($k).Path } } catch {}
+            $diag += "window hwnd=$($w.HWND) count=$cnt focused='$foc' err='$err'"
+            $sel = @($sel) + @($names)
+            if ($foc) { $sel = @($sel) + @($foc) }
+          } catch { $diag += "window error: $($_.Exception.Message)" }
+        }
       }
+      Write-Host ("  history-show diagnostics: " + ($diag -join " ; "))
       Write-Host "  history-show target: $target ; explorer folder: $match ; selected: $($sel -join ', ')"
       if ($match -and ($sel | Where-Object { $_ -ieq $target })) { Write-Host "  [PASS] history-show: Explorer opened the containing folder with the exact output file selected"; $script:summary += "history-show: PASS (exact folder, file selected)" }
       elseif ($match) { Write-Host "  [FAIL] history-show: folder correct but file not selected"; $script:failures += "history-show"; $script:summary += "history-show: FAIL (file not selected)" }

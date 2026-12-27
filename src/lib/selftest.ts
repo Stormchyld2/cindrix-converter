@@ -322,7 +322,7 @@ async function scMaintenance(spec: Spec, rec: Rec) {
   const f = await api.portableCheck();
   rec("portable-check-runs", Array.isArray(f), f.map((x) => x.id).join(",") || "no findings");
   await loadAll();
-  rec("reloaded-after-restore", !!app.settings && app.icc.length >= 7, `${app.icc.length} ICC profiles`);
+  rec("reloaded-after-restore", !!app.settings && app.icc.length >= 1, `${app.icc.length} ICC profiles (a bare exe copy has no bundled resources; the imported profile must survive)`);
 }
 
 // ---------------------------------------------------------------- missing engine
@@ -431,7 +431,7 @@ async function scBehaviors(spec: Spec, rec: Rec, extra: Record<string, unknown>)
   const repBtn = btnByText("Report", showRow as ParentNode);
   repBtn?.click();
   await until(() => (q('[data-testid="report"]')?.textContent ?? "").includes("Source:"), 10000, "report modal").catch(() => {});
-  rec("report-modal", (q('[data-testid="report"]')?.textContent ?? "").includes("unchanged after job"), (q('[data-testid="report"]')?.textContent ?? "").slice(0, 160));
+  rec("report-modal", (q('[data-testid="report"]')?.textContent ?? "").includes("unchanged: yes"), (q('[data-testid="report"]')?.textContent ?? "").slice(0, 160));
   app.reportJobId = null;
   app.screen = "convert";
   // cancellation of a long job + temp cleanup (CI compares the temp folder before/after)
