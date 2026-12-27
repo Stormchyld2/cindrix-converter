@@ -3,6 +3,18 @@
 export type Standard = "pdf" | "pdfX1a" | "pdfX3" | "pdfX4" | "pdfA1b" | "pdfA2b" | "pdfA3b";
 export type ColorMode = "preserve" | "cmyk" | "rgb" | "gray";
 export type Intent = "perceptual" | "relativeColorimetric" | "saturation" | "absoluteColorimetric";
+export type Units = "inches" | "millimetres" | "points";
+export interface GeometryEdit {
+  enabled: boolean;
+  units: Units;
+  pages: string;
+  trimSize: [number, number] | null;
+  trimOffset: [number, number];
+  bleed: [number, number, number, number] | null;
+  crop: "keep" | "trim" | "bleed";
+  removeArt: boolean;
+  authorizeVisibleChange: boolean;
+}
 export type Preset = "maximumQuality" | "printQuality" | "balanced" | "digitalPublication" | "screenProof" | "custom";
 export interface QualityProfile {
   id: Preset;
@@ -80,6 +92,7 @@ export interface Options {
   preserveTrimBleed: boolean;
   bleedInches: number;
   reconstructMissingTrim: boolean;
+  geometry: GeometryEdit;
   strict: boolean;
   allowUnverifiedOutput: boolean;
   maxEffectivePpiWarn: number;

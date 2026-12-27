@@ -272,6 +272,9 @@ pub struct ConversionOptions {
     pub allow_unverified_output: bool,
     pub max_effective_ppi_warn: u32,
     pub min_effective_ppi_warn: u32,
+    /// Owner-specified page geometry (Package E). Disabled by default: source boxes are preserved.
+    #[serde(default)]
+    pub geometry: GeometryEdit,
 }
 
 impl Default for ConversionOptions {
@@ -303,7 +306,66 @@ impl Default for ConversionOptions {
             allow_unverified_output: false,
             max_effective_ppi_warn: 0,
             min_effective_ppi_warn: 150,
+            geometry: GeometryEdit::default(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Units {
+    #[default]
+    Inches,
+    Millimetres,
+    Points,
+}
+
+impl Units {
+    pub fn to_pt(self, v: f64) -> f64 {
+        match self {
+            Units::Inches => v * 72.0,
+            Units::Millimetres => v * 72.0 / 25.4,
+            Units::Points => v,
+        }
+    }
+}
+
+/// What the CropBox is set to. Anything but Keep changes what viewers show (visible-content change, E-authorisation).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum CropTarget {
+    #[default]
+    Keep,
+    Trim,
+    Bleed,
+}
+
+/// Owner-specified page geometry (Package E). Metadata only: boxes are written, artwork is never scaled, cropped,
+/// moved or generated. The MediaBox is never changed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GeometryEdit {
+    pub enabled: bool,
+    /// Units of every number below.
+    pub units: Units,
+    /// Page selection, e.g. "1-3,5,8-". Empty = all pages.
+    pub pages: String,
+    /// Final trimmed size [width, height] centred on each selected page's visual MediaBox. None = keep source TrimBox.
+    pub trim_size: Option<[f64; 2]>,
+    /// Shift of the centred trim box [dx, dy] (right/up positive), e.g. for a spine-offset interior.
+    pub trim_offset: [f64; 2],
+    /// Bleed beyond the trim edge [left, bottom, right, top] used for the BleedBox. None = keep source BleedBox.
+    pub bleed: Option<[f64; 4]>,
+    pub crop: CropTarget,
+    /// Remove an existing ArtBox from the selected pages.
+    pub remove_art: bool,
+    /// Explicit owner authorisation to change what viewers display (CropBox). Required for crop != Keep.
+    pub authorize_visible_change: bool,
+}
+
+impl Default for GeometryEdit {
+    fn default() -> Self {
+        GeometryEdit { enabled: false, units: Units::Inches, pages: String::new(), trim_size: None, trim_offset: [0.0, 0.0], bleed: None, crop: CropTarget::Keep, remove_art: false, authorize_visible_change: false }
     }
 }
 
@@ -329,6 +391,7 @@ impl ConversionOptions {
                 }
             }
         }
+        v.extend(crate::geometry::validate_edit(self));
         let s = self.standard;
         if s.is_x() || s.is_a() {
             if self.icc.is_none() && self.output_intent_icc.is_none() && s.is_x() {

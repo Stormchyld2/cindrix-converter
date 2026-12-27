@@ -1,8 +1,9 @@
 <script lang="ts">
   import { api, pickPdfs, pickFolder, pickFile } from "../lib/api";
   import { app, configIssues, configWarnings, openPreflight, addPaths, ingest, removeItem, moveItem, clearAll, clearCompleted, pendingItems, startConvert, cancelAll, retry, isBusy, runItemPreflight, selected, setStandard, setColorMode, setPrinter, scheduleSave, toast, errText, refreshIcc, printer } from "../lib/state.svelte";
+  import { convertEdit, STANDARD_SIZES, fromInches, round } from "../lib/geometry";
   import { bytes, standardLabel, readinessText } from "../lib/format";
-  import type { Standard, ColorMode, IccCandidate, QualityInfo, Preset, Options, ImageClass } from "../lib/types";
+  import type { Standard, ColorMode, IccCandidate, QualityInfo, Preset, Options, ImageClass, Units } from "../lib/types";
   import Preview from "../components/Preview.svelte";
   import ChecksList from "../components/ChecksList.svelte";
   import CompressionModal from "../components/CompressionModal.svelte";
@@ -192,6 +193,31 @@
       <div class="row check"><label><input type="checkbox" bind:checked={o.preserveTrimBleed} onchange={scheduleSave} /> Preserve Trim &amp; Bleed boxes</label>
         <input type="number" step="0.001" min="0" max="2" style="width:80px" bind:value={o.bleedInches} onchange={scheduleSave} aria-label="Bleed (in)" /> <span class="hint">in bleed</span></div>
       <div class="row check"><label><input type="checkbox" bind:checked={o.reconstructMissingTrim} onchange={scheduleSave} /> Reconstruct missing TrimBox from bleed</label></div>
+      <details class="geo" data-testid="geometry" open={o.geometry.enabled}>
+        <summary>Page geometry {o.geometry.enabled ? "(on)" : "(off: source boxes preserved)"}</summary>
+        <div class="row check"><label><input type="checkbox" data-testid="geo-enable" bind:checked={o.geometry.enabled} onchange={scheduleSave} /> Set page boxes</label>
+          <select aria-label="Units" value={o.geometry.units} onchange={(e) => { const to = (e.target as HTMLSelectElement).value as Units; convertEdit(o.geometry, o.geometry.units, to); o.geometry.units = to; scheduleSave(); }}>
+            <option value="inches">in</option><option value="millimetres">mm</option><option value="points">pt</option></select></div>
+        {#if o.geometry.enabled}
+          <div class="row"><label for="gpages">Pages</label><input id="gpages" placeholder="all (e.g. 1-3,5,8-)" bind:value={o.geometry.pages} onchange={scheduleSave} /></div>
+          <div class="row"><label for="gsize">Trim size</label>
+            <select id="gsize" onchange={(e) => { const i = +(e.target as HTMLSelectElement).value; if (i >= 0) { const z = STANDARD_SIZES[i]; o.geometry.trimSize = [round(fromInches(z.w, o.geometry.units), o.geometry.units), round(fromInches(z.h, o.geometry.units), o.geometry.units)]; scheduleSave(); } }}>
+              <option value="-1">{o.geometry.trimSize ? "Custom size" : "Keep source TrimBox"}</option>{#each STANDARD_SIZES as z, i}<option value={i}>{z.name}</option>{/each}</select></div>
+          <div class="row"><label></label>
+            <input type="number" step="any" min="0" style="width:80px" aria-label="Trim width" value={o.geometry.trimSize?.[0] ?? ""} onchange={(e) => { const v = +(e.target as HTMLInputElement).value; o.geometry.trimSize = [v, o.geometry.trimSize?.[1] ?? v]; scheduleSave(); }} /> ×
+            <input type="number" step="any" min="0" style="width:80px" aria-label="Trim height" value={o.geometry.trimSize?.[1] ?? ""} onchange={(e) => { const v = +(e.target as HTMLInputElement).value; o.geometry.trimSize = [o.geometry.trimSize?.[0] ?? v, v]; scheduleSave(); }} />
+            {#if o.geometry.trimSize}<button class="icon" aria-label="Keep source trim" onclick={() => { o.geometry.trimSize = null; scheduleSave(); }}>✕</button>{/if}</div>
+          <div class="row"><label>Bleed</label>
+            {#each ["Left", "Bottom", "Right", "Top"] as n, i}
+              <input type="number" step="any" min="0" style="width:64px" aria-label={`Bleed ${n}`} placeholder={n} value={o.geometry.bleed?.[i] ?? ""} onchange={(e) => { const b = o.geometry.bleed ?? [0, 0, 0, 0]; b[i] = +(e.target as HTMLInputElement).value; o.geometry.bleed = [b[0], b[1], b[2], b[3]]; scheduleSave(); }} />{/each}
+            <button class="icon" title="Same value on all four edges" aria-label="Copy left bleed to all edges" onclick={() => { const v = o.geometry.bleed?.[0] ?? 0; o.geometry.bleed = [v, v, v, v]; scheduleSave(); }}>=</button></div>
+          <div class="row"><label for="gcrop">CropBox</label>
+            <select id="gcrop" bind:value={o.geometry.crop} onchange={scheduleSave}><option value="keep">Keep source</option><option value="trim">Set to TrimBox (visible change)</option><option value="bleed">Set to BleedBox (visible change)</option></select></div>
+          {#if o.geometry.crop !== "keep"}<div class="row check"><label><input type="checkbox" bind:checked={o.geometry.authorizeVisibleChange} onchange={scheduleSave} /> I authorise changing what viewers display (CropBox)</label></div>{/if}
+          <div class="row check"><label><input type="checkbox" bind:checked={o.geometry.removeArt} onchange={scheduleSave} /> Remove ArtBox</label></div>
+          <div class="hint">Boundary metadata only. Artwork is never scaled, cropped, moved or created, the MediaBox is not changed, and a BleedBox does not create bleed: where the page has less artwork beyond trim than requested the BleedBox is limited to the page and the report says so. Each page is verified against the intended geometry after conversion.</div>
+        {/if}
+      </details>
       <div class="row check"><label><input type="checkbox" bind:checked={o.preserveTransparency} onchange={scheduleSave} disabled={o.standard === "pdfX1a" || o.standard === "pdfX3" || o.standard === "pdfA1b"} /> Preserve Transparency</label>
         {#if !o.preserveTransparency}<span class="hint">flatten @</span><input type="number" style="width:70px" min="72" max="1200" bind:value={o.flattenDpi} onchange={scheduleSave} aria-label="Flatten dpi" /><span class="hint">dpi</span>{/if}</div>
       <div class="row check"><label><input type="checkbox" bind:checked={o.convertSpotColors} onchange={scheduleSave} /> Convert Spot Colors</label></div>

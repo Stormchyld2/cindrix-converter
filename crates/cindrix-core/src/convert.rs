@@ -355,6 +355,10 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
     };
     timer.lap("inspect source");
     let total = src.page_count;
+    let geo_problems = geometry::plan_problems(&src.pages, o);
+    if !geo_problems.is_empty() {
+        return fail_report(spec, engine, started, t0, JobStatus::Failed, format!("The requested page geometry cannot be applied: {}", geo_problems.join(" ")), None);
+    }
     let src_checks = checks::source_checks(&src, o, spec.printer.as_ref());
 
     let mut report = fail_report(spec, engine, started.clone(), t0, JobStatus::Failed, "in progress", None);
@@ -559,7 +563,9 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
                 "CropBox" => p.crop.is_some(),
                 _ => true,
             }).unwrap_or(true);
-            let (kind, title) = if d.expected.is_none() {
+            let (kind, title) = if geometry::selected(o, d.page) && d.name != "Page size" {
+                ("geometrySet".to_string(), format!("{} set to the owner-specified geometry", d.name))
+            } else if d.expected.is_none() {
                 ("artBoxRemoved".to_string(), format!("{} removed (PDF/X allows TrimBox or ArtBox, not both)", d.name))
             } else if had {
                 ("boxRestored".to_string(), format!("{} restored from the source (Ghostscript dropped it)", d.name))
@@ -572,6 +578,7 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
             let pages: Vec<u32> = items.iter().map(|x| x.0).collect();
             let detail = match kind.as_str() {
                 "trimReconstructed" => format!("Reconstructed from the owner-configured bleed offset of {} in (MediaBox inset). Boundary metadata only: no artwork was cropped, scaled or added.", o.bleed_inches),
+                "geometrySet" => "Written from the owner-specified geometry (metadata only: no artwork was scaled, cropped, moved or created; the MediaBox is unchanged). The final file was re-inspected and compared with the intended geometry.".to_string(),
                 "boxRestored" => "The box existed in the source and is written back with the source values after conversion; the final file was re-inspected.".to_string(),
                 _ => "Removed to satisfy the PDF/X rule; TrimBox is kept.".to_string(),
             };

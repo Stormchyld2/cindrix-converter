@@ -178,7 +178,7 @@ pub fn output_checks(c: &OutputCtx) -> Vec<CheckResult> {
 
     // geometry
     let mut g = if c.geometry.is_empty() {
-        CheckResult::new("out.geometry", "Page boxes preserved (Media/Crop/Trim/Bleed/Art)", S::Pass, "all boxes match the source in the visual frame (origin-normalised, rotation applied)")
+        CheckResult::new("out.geometry", if o.geometry.enabled { "Page boxes match the intended geometry" } else { "Page boxes preserved (Media/Crop/Trim/Bleed/Art)" }, S::Pass, if o.geometry.enabled { "all boxes match the source or the owner-specified geometry in the visual frame (origin-normalised, rotation applied)" } else { "all boxes match the source in the visual frame (origin-normalised, rotation applied)" })
             .measured(format!("{} pages compared, tolerance {} pt", src.page_count, geometry::TOLERANCE_PT))
     } else {
         CheckResult::new("out.geometry", "Page boxes preserved (Media/Crop/Trim/Bleed/Art)", S::Fail, "output boxes differ from source")

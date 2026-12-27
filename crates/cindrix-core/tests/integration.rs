@@ -1027,3 +1027,91 @@ fn f_every_quality_preset_produces_the_resolutions_it_states() {
         assert!(r.options.embed_all_fonts && r.options.subset_fonts == q.subset_fonts);
     }
 }
+
+#[test]
+fn e_geometry_edit_sets_verified_boxes_on_mixed_rotated_origin_and_boxless_pages() {
+    use cindrix_core::geometry;
+    use cindrix_core::options::{CropTarget, GeometryEdit, Units};
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("geometry_mixed.pdf");
+    let before = cindrix_core::icc::sha256_file(&input).unwrap();
+    // pages 1 (432x648), 2 (450x650 at origin 100,200), 4 (rotated 90 -> visual 648x432), 5 (300x400, no boxes)
+    let edit = |pages: &str, size: [f64; 2], units: Units| GeometryEdit {
+        enabled: true,
+        units,
+        pages: pages.into(),
+        trim_size: Some(size),
+        bleed: Some([0.125 * if units == Units::Millimetres { 25.4 } else { 1.0 }; 4]),
+        ..Default::default()
+    };
+    let base = |ge: GeometryEdit| ConversionOptions { standard: OutputStandard::Pdf, color_mode: ColorMode::Preserve, geometry: ge, strict: false, ..Default::default() };
+
+    // portrait pages in inches
+    let o = base(edit("1-2", [5.75, 8.75], Units::Inches));
+    let r = run(g, &job(&e, &input, o.clone()));
+    assert!(r.output_path.is_some(), "{}", r.status_reason);
+    assert_eq!(check(&r, "out.geometry").status, S::Pass, "{:?}", check(&r, "out.geometry"));
+    let out = r.output_inspection.as_ref().unwrap();
+    for i in 0..2 {
+        let v = geometry::visual(&out.pages[i]);
+        let w = out.pages[i].media[2] - out.pages[i].media[0];
+        let h = out.pages[i].media[3] - out.pages[i].media[1];
+        let t = v.trim.unwrap();
+        assert!(((t[2] - t[0]) - 414.0).abs() < 0.01 && ((t[3] - t[1]) - 630.0).abs() < 0.01, "page {} trim {:?}", i + 1, t);
+        assert!(((t[0] + t[2]) / 2.0 - w / 2.0).abs() < 0.01 && ((t[1] + t[3]) / 2.0 - h / 2.0).abs() < 0.01, "centred");
+        let b = v.bleed.unwrap();
+        assert!((b[0] - (t[0] - 9.0).max(0.0)).abs() < 0.01 && (b[3] - (t[3] + 9.0).min(h)).abs() < 0.01, "bleed {:?} trim {:?}", b, t);
+    }
+    assert!(r.applied_corrections.iter().any(|c| c.kind == "geometrySet" && c.pages.contains(&2)), "{:?}", r.applied_corrections);
+    assert!(r.applied_corrections.iter().all(|c| c.kind != "trimReconstructed" || !c.pages.contains(&1)));
+    // untouched page keeps its source trim
+    assert_eq!(geometry::visual(&out.pages[2]).trim, geometry::visual(&r.source_inspection.as_ref().unwrap().pages[2]).trim);
+
+    // rotated page with a landscape trim, in millimetres, plus a page without any source box
+    let o = base(GeometryEdit { enabled: true, units: Units::Millimetres, pages: "4,5".into(), trim_size: None, ..edit("4", [0.0, 0.0], Units::Millimetres) });
+    assert!(o.validate().is_empty());
+    let mut o = base(edit("4", [630.0 * 25.4 / 72.0, 414.0 * 25.4 / 72.0], Units::Millimetres));
+    o.geometry.bleed = Some([9.0 * 25.4 / 72.0; 4]);
+    let r = run(g, &job(&e, &input, o));
+    assert!(r.output_path.is_some(), "{}", r.status_reason);
+    assert_eq!(check(&r, "out.geometry").status, S::Pass, "{:?}", check(&r, "out.geometry"));
+    let v = geometry::visual(&r.output_inspection.as_ref().unwrap().pages[3]);
+    let t = v.trim.unwrap();
+    assert!(((t[2] - t[0]) - 630.0).abs() < 0.05 && ((t[3] - t[1]) - 414.0).abs() < 0.05, "rotated trim {:?}", t);
+    let o = base(edit("5", [3.5, 5.0], Units::Inches));
+    let r = run(g, &job(&e, &input, o));
+    assert!(r.output_path.is_some(), "{}", r.status_reason);
+    assert_eq!(geometry::visual(&r.output_inspection.as_ref().unwrap().pages[4]).trim.map(|t| ((t[2] - t[0]).round(), (t[3] - t[1]).round())), Some((252.0, 360.0)));
+
+    // does not fit -> rejected before any conversion, naming the page
+    let r = run(g, &job(&e, &input, base(edit("4", [5.75, 8.75], Units::Inches))));
+    assert!(r.output_path.is_none() && r.status_reason.contains("Page 4") && r.status_reason.contains("does not fit"), "{}", r.status_reason);
+    // bleed larger than the page allows is limited and reported, never invented
+    let mut o = base(edit("1", [5.75, 8.75], Units::Inches));
+    o.geometry.bleed = Some([0.5; 4]);
+    let r = run(g, &job(&e, &input, o));
+    assert!(r.output_path.is_some(), "{}", r.status_reason);
+    let ev = &check(&r, "out.geometry").evidence;
+    assert!(ev.iter().any(|n| n.contains("less artwork area beyond trim")), "{:?}", ev);
+    assert!(ev.iter().any(|n| n.contains("does not create bleed")), "{:?}", ev);
+
+    // CropBox needs explicit authorisation
+    let mut o = base(edit("1", [5.75, 8.75], Units::Inches));
+    o.geometry.crop = CropTarget::Trim;
+    assert!(o.validate().iter().any(|c| c.field == "geometry.crop"));
+    o.geometry.authorize_visible_change = true;
+    assert!(o.validate().is_empty());
+    let r = run(g, &job(&e, &input, o));
+    assert!(r.output_path.is_some(), "{}", r.status_reason);
+    let p = &r.output_inspection.as_ref().unwrap().pages[0];
+    assert_eq!(geometry::visual(p).crop, geometry::visual(p).trim);
+    // invalid selections
+    let mut o = base(edit("9-3", [5.0, 5.0], Units::Inches));
+    assert!(o.validate().iter().any(|c| c.field == "geometry.pages"));
+    o.geometry.pages = "1".into();
+    o.geometry.trim_size = Some([0.0, 5.0]);
+    assert!(o.validate().iter().any(|c| c.field == "geometry.trimSize"));
+    // the source is never modified
+    assert_eq!(cindrix_core::icc::sha256_file(&input).unwrap(), before);
+}

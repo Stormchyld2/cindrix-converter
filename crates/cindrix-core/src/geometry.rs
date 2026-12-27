@@ -6,7 +6,7 @@
 //! so raw coordinates differ even when the printed geometry is identical.
 
 use crate::inspect::{BoxEdit, PageInfo};
-use crate::options::{ConversionOptions, OutputStandard};
+use crate::options::{ConversionOptions, CropTarget, OutputStandard};
 use crate::types::BoxRect;
 use serde::{Deserialize, Serialize};
 
@@ -133,11 +133,151 @@ pub fn expected_for(src: &PageInfo, o: &ConversionOptions) -> ExpectedPage {
             ));
         }
     }
+    apply_edit(&mut v, src.index, o, &mut notes);
     if matches!(o.standard, OutputStandard::PdfX1a | OutputStandard::PdfX3 | OutputStandard::PdfX4) && v.trim.is_some() && v.art.is_some() {
         v.art = None;
         notes.push("ArtBox removed: PDF/X permits TrimBox or ArtBox, not both (TrimBox kept)".into());
     }
     ExpectedPage { boxes: Some(v), notes }
+}
+
+/// Parse "1-3,5,8-" into a per-page mask (index 0 = page 1). Empty = every page.
+pub fn parse_pages(spec: &str, count: usize) -> Result<Vec<bool>, String> {
+    let t = spec.trim();
+    if t.is_empty() {
+        return Ok(vec![true; count]);
+    }
+    let mut m = vec![false; count];
+    for part in t.split(',') {
+        let part = part.trim();
+        let (a, b) = match part.split_once('-') {
+            Some((a, b)) => (a.trim(), Some(b.trim())),
+            None => (part, None),
+        };
+        let lo: usize = if a.is_empty() { 1 } else { a.parse().map_err(|_| format!("'{part}' is not a page or range"))? };
+        let hi: usize = match b {
+            None => lo,
+            Some("") => count,
+            Some(b) => b.parse().map_err(|_| format!("'{part}' is not a page or range"))?,
+        };
+        if lo == 0 || hi < lo {
+            return Err(format!("'{part}' is not a valid page range"));
+        }
+        if lo > count {
+            return Err(format!("page {lo} is outside the document ({count} pages)"));
+        }
+        for p in lo..=hi.min(count) {
+            m[p - 1] = true;
+        }
+    }
+    Ok(m)
+}
+
+pub fn selected(o: &ConversionOptions, index: u32) -> bool {
+    if !o.geometry.enabled {
+        return false;
+    }
+    // the page count is unknown here; parse against a generous bound and test membership
+    parse_pages(&o.geometry.pages, 100_000).map(|m| m.get(index as usize - 1).copied().unwrap_or(false)).unwrap_or(false)
+}
+
+/// Options-only validation of the geometry edit.
+pub fn validate_edit(o: &ConversionOptions) -> Vec<crate::options::Conflict> {
+    let g = &o.geometry;
+    let mut v = vec![];
+    if !g.enabled {
+        return v;
+    }
+    let c = |f: &str, m: String| crate::options::Conflict { field: f.into(), message: m };
+    if !o.preserve_trim_bleed {
+        v.push(c("geometry", "Page geometry editing writes boxes after conversion, which needs 'Preserve trim & bleed boxes'.".into()));
+    }
+    if let Err(e) = parse_pages(&g.pages, 100_000) {
+        v.push(c("geometry.pages", format!("Geometry page selection: {e}.")));
+    }
+    if let Some([w, h]) = g.trim_size {
+        if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+            v.push(c("geometry.trimSize", "Trim width and height must be greater than zero.".into()));
+        }
+    }
+    if let Some(b) = g.bleed {
+        if b.iter().any(|x| !x.is_finite() || *x < 0.0) {
+            v.push(c("geometry.bleed", "Bleed values must be zero or more.".into()));
+        }
+    }
+    if g.crop != CropTarget::Keep && !g.authorize_visible_change {
+        v.push(c("geometry.crop", "Setting the CropBox changes what viewers display. Tick the authorisation to change visible content, or keep the source CropBox.".into()));
+    }
+    if g.trim_size.is_none() && g.bleed.is_none() && g.crop == CropTarget::Keep && !g.remove_art {
+        v.push(c("geometry", "Page geometry editing is on but nothing is set. Set a trim size, bleed, crop or art-box action, or turn it off.".into()));
+    }
+    v
+}
+
+/// Per-page problems with the requested geometry against the real source pages (reported before conversion).
+pub fn plan_problems(src: &[PageInfo], o: &ConversionOptions) -> Vec<String> {
+    let g = &o.geometry;
+    let mut out = vec![];
+    if !g.enabled {
+        return out;
+    }
+    let mask = parse_pages(&g.pages, src.len()).unwrap_or_default();
+    for p in src {
+        if !mask.get(p.index as usize - 1).copied().unwrap_or(false) {
+            continue;
+        }
+        let mut v = visual(p);
+        let mut n = vec![];
+        apply_edit(&mut v, p.index, o, &mut n);
+        if let Some(t) = v.trim {
+            if t[0] < -TOLERANCE_PT || t[1] < -TOLERANCE_PT || t[2] > v.width + TOLERANCE_PT || t[3] > v.height + TOLERANCE_PT {
+                out.push(format!("Page {}: the requested trim ({:.2} × {:.2} pt) does not fit inside the {:.2} × {:.2} pt page.", p.index, t[2] - t[0], t[3] - t[1], v.width, v.height));
+            }
+        }
+        if g.bleed.is_some() && v.trim.is_none() {
+            out.push(format!("Page {}: bleed requested but the page has no trim box and no trim size is set.", p.index));
+        }
+        if g.crop != CropTarget::Keep && (if g.crop == CropTarget::Trim { v.trim.is_none() } else { v.bleed.is_none() }) {
+            out.push(format!("Page {}: the CropBox target does not exist on this page.", p.index));
+        }
+    }
+    out
+}
+
+fn apply_edit(v: &mut VisualBoxes, index: u32, o: &ConversionOptions, notes: &mut Vec<String>) {
+    let g = &o.geometry;
+    if !selected(o, index) {
+        return;
+    }
+    let u = |x: f64| g.units.to_pt(x);
+    if let Some([w, h]) = g.trim_size {
+        let (tw, th) = (u(w), u(h));
+        let x0 = (v.width - tw) / 2.0 + u(g.trim_offset[0]);
+        let y0 = (v.height - th) / 2.0 + u(g.trim_offset[1]);
+        v.trim = Some([r3(x0), r3(y0), r3(x0 + tw), r3(y0 + th)]);
+    }
+    if let (Some(b), Some(t)) = (g.bleed, v.trim) {
+        let raw = [t[0] - u(b[0]), t[1] - u(b[1]), t[2] + u(b[2]), t[3] + u(b[3])];
+        let clamped = [raw[0].max(0.0), raw[1].max(0.0), raw[2].min(v.width), raw[3].min(v.height)];
+        v.bleed = Some([r3(clamped[0]), r3(clamped[1]), r3(clamped[2]), r3(clamped[3])]);
+        if !close_box(raw, clamped) {
+            notes.push(format!(
+                "Page {index}: the page has less artwork area beyond trim than the requested bleed; BleedBox limited to the MediaBox (real bleed available: left {:.3}, bottom {:.3}, right {:.3}, top {:.3} pt)",
+                t[0], t[1], v.width - t[2], v.height - t[3]
+            ));
+        }
+    }
+    match g.crop {
+        CropTarget::Trim => v.crop = v.trim,
+        CropTarget::Bleed => v.crop = v.bleed,
+        CropTarget::Keep => {}
+    }
+    if g.remove_art {
+        v.art = None;
+    }
+    if index == 1 || !notes.iter().any(|n| n.starts_with("Boxes set")) {
+        notes.push("Boxes set from the owner-specified geometry are boundary metadata: no artwork was scaled, cropped, moved or created, and a BleedBox does not create bleed.".into());
+    }
 }
 
 pub fn close(a: f64, b: f64) -> bool {
