@@ -1183,11 +1183,11 @@ fn reveal_with_shell_api(path: &Path) -> Result<(), String> {
     use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "ole32")]
-    extern "system" {
+    unsafe extern "system" {
         fn CoInitializeEx(reserved: *mut c_void, flags: u32) -> i32;
     }
     #[link(name = "shell32")]
-    extern "system" {
+    unsafe extern "system" {
         fn SHParseDisplayName(name: *const u16, bind: *mut c_void, pidl: *mut *mut c_void, attrs: u32, out_attrs: *mut u32) -> i32;
         fn SHOpenFolderAndSelectItems(folder: *const c_void, count: u32, items: *const *const c_void, flags: u32) -> i32;
         fn ILFree(pidl: *mut c_void);
