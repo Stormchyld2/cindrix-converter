@@ -304,7 +304,7 @@ mod tests {
         }
         for p in v.iter().filter(|p| p.printer != "Generic / Custom") {
             assert!(!p.sources.is_empty(), "{} lacks sources", p.id);
-            assert!(p.sources.iter().all(|s| s.verified_on == "2026-12-26"));
+            assert!(p.sources.iter().all(|s| s.verified_on == "2026-12-26" || s.verified_on == "2026-12-27"));
         }
         let ids: std::collections::HashSet<_> = v.iter().map(|p| &p.id).collect();
         assert_eq!(ids.len(), v.len());
