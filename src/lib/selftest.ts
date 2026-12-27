@@ -418,14 +418,9 @@ async function scBehaviors(spec: Spec, rec: Rec, extra: Record<string, unknown>)
   await sleep(800);
   const rows = document.querySelectorAll('[data-testid="history"] tbody tr').length;
   rec("history-rows", rows >= 3, `${rows} rows`);
-  // History "Show" must select the exact output file in its own folder (CI inspects the real Explorer window)
   {
-    const showBtn = [...document.querySelectorAll('[data-testid="history"] button')].find((b) => b.textContent?.trim() === "Show") as HTMLElement | undefined;
-    const target = showBtn?.closest("tr")?.getAttribute("data-output") ?? "";
-    extra.showTarget = target;
-    showBtn?.click();
-    await sleep(2500);
-    rec("history-show-clicked", !!showBtn && !!target, target);
+    const showBtn0 = [...document.querySelectorAll('[data-testid="history"] button')].find((b) => b.textContent?.trim() === "Show") as HTMLElement | undefined;
+    extra.showTarget = showBtn0?.closest("tr")?.getAttribute("data-output") ?? "";
   }
   const showRow = [...document.querySelectorAll('[data-testid="history"] tbody tr')].find((r) => r.getAttribute("data-output") === extra.showTarget) ?? q('[data-testid="history"]') ?? document;
   const repBtn = btnByText("Report", showRow as ParentNode);
@@ -459,6 +454,18 @@ async function scBehaviors(spec: Spec, rec: Rec, extra: Record<string, unknown>)
     btnByText("Cancel all")?.click();
     await until(() => done(b), 60000, "cancel all");
     rec("cancel-all", b.state === "canceled", b.state);
+  }
+  // History "Show" is exercised LAST so that later file activity in the folder cannot disturb the Explorer selection;
+  // the CI step then inspects the real Explorer window for the exact selected file.
+  {
+    app.screen = "history";
+    await sleep(800);
+    const showBtn = [...document.querySelectorAll('[data-testid="history"] tbody tr')].find((r) => r.getAttribute("data-output") === extra.showTarget)?.querySelectorAll("button") ;
+    const btn = showBtn ? ([...showBtn].find((x) => x.textContent?.trim() === "Show") as HTMLElement | undefined) : undefined;
+    btn?.click();
+    await sleep(3000);
+    rec("history-show-clicked", !!btn && !!extra.showTarget, String(extra.showTarget));
+    app.screen = "convert";
   }
 }
 
