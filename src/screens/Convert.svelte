@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, pickPdfs, pickFolder, pickFile } from "../lib/api";
-  import { app, configIssues, configWarnings, openPreflight, addPaths, ingest, removeItem, moveItem, clearAll, clearCompleted, pendingItems, startConvert, cancelAll, retry, isBusy, runItemPreflight, selected, setStandard, setColorMode, setPrinter, scheduleSave, toast, errText, refreshIcc, printer } from "../lib/state.svelte";
+  import { app, configIssues, configWarnings, openPreflight, addPaths, ingest, removeItem, moveItem, selectItem, duplicateItem, useOwnSettings, useGlobalSettings, setOptions, opts, clearAll, clearCompleted, pendingItems, startConvert, cancelAll, retry, isBusy, runItemPreflight, selected, setStandard, setColorMode, setPrinter, scheduleSave, toast, errText, refreshIcc, printer } from "../lib/state.svelte";
   import { convertEdit, STANDARD_SIZES, fromInches, round } from "../lib/geometry";
   import { bytes, standardLabel, readinessText } from "../lib/format";
   import type { Standard, ColorMode, IccCandidate, QualityInfo, Preset, Options, ImageClass, Units } from "../lib/types";
@@ -11,13 +11,13 @@
   import Comparison from "../components/Comparison.svelte";
 
   const s = $derived(app.settings!);
-  const o = $derived(app.settings!.options);
+  const o = $derived(opts());
   let showAdd = $state(false);
   let showComp = $state(false);
   let confirmOverwrite = $state(false);
   let preflightBusy = $state(false);
   const it = $derived(selected());
-  const prof = $derived(printer(s.printerId));
+  const prof = $derived(printer(it?.override ? (it.printerId ?? s.printerId) : s.printerId));
   const xa = $derived(o.standard === "pdfX1a" || o.standard === "pdfX3");
   const total = $derived(app.queue.reduce((a, q) => a + q.size, 0));
   const pend = $derived(pendingItems());
@@ -71,7 +71,7 @@
   async function chooseComp(e: Event) {
     const v = (e.target as HTMLSelectElement).value as Preset;
     if (v === "custom") { showComp = true; return; }
-    try { app.settings!.options = await api.applyQuality($state.snapshot(o) as Options, v); scheduleSave(); } catch (x) { toast("error", errText(x)); }
+    try { setOptions(await api.applyQuality($state.snapshot(o) as Options, v)); scheduleSave(); } catch (x) { toast("error", errText(x)); }
   }
   async function convert() {
     if (s.collision === "overwrite") { confirmOverwrite = true; return; }
@@ -96,7 +96,7 @@
       <button onclick={addFolder}>Add Folder</button></h3>
     <div class="queue" data-testid="queue">
       {#each app.queue as q, i (q.id)}
-        <div class="qcard" class:sel={q.id === app.selectedId} role="button" tabindex="0" onclick={() => (app.selectedId = q.id)} onkeydown={(e) => e.key === "Enter" && (app.selectedId = q.id)}>
+        <div class="qcard" class:sel={q.id === app.selectedId} role="button" tabindex="0" onclick={() => selectItem(q.id)} onkeydown={(e) => e.key === "Enter" && selectItem(q.id)}>
           <div class="qrow">
             <input type="checkbox" aria-label="Include {q.name}" bind:checked={q.checked} disabled={!!q.error || isBusy(q)} onclick={(e) => e.stopPropagation()} />
             <div class="qname" title={q.path}>{q.name}</div>
@@ -106,6 +106,8 @@
             <span>{bytes(q.size)}{q.outputSize ? ` → ${bytes(q.outputSize)}` : ""}</span>
             {#if q.pages}<span>{q.pages} pages</span>{/if}
             <span title="Printer profile">{profName(q)}</span>
+            {#if q.override}<span class="chip warn" title="This file uses its own settings">own settings</span>{/if}
+            {#if q.duplicateOf}<span class="hint">duplicate</span>{/if}
             {#if q.elapsedMs}<span>{(q.elapsedMs / 1000).toFixed(1)} s</span>{/if}
           </div>
           {#if isBusy(q) && q.total}<div class="bar"><i style="width:{Math.min(100, (q.page / q.total) * 100)}%"></i></div>{/if}
@@ -124,6 +126,7 @@
                 <button onclick={(e) => { e.stopPropagation(); openPreflight(q.outputPath!, "file"); }}>Preflight output</button>
               {/if}
               {#if !q.error}<button onclick={(e) => { e.stopPropagation(); openPreflight(q.path, "source"); }}>Preflight source</button>{/if}
+              {#if !q.error}<button aria-label="Duplicate {q.name}" title="Queue this file again to convert it with different settings" onclick={(e) => { e.stopPropagation(); duplicateItem(q); }}>⧉ Duplicate</button>{/if}
               {#if q.state === "failed" && !q.error || q.state === "canceled"}<button aria-label="Retry" onclick={(e) => { e.stopPropagation(); retry(q); }}>↻ Retry</button>{/if}
               <button class="icon" aria-label="Move up" disabled={i === 0} onclick={(e) => { e.stopPropagation(); moveItem(q.id, -1); }}>↑</button>
               <button class="icon" aria-label="Move down" disabled={i === app.queue.length - 1} onclick={(e) => { e.stopPropagation(); moveItem(q.id, 1); }}>↓</button>
@@ -147,7 +150,13 @@
   <!-- Centre: settings above preflight -->
   <div class="centre">
     <section class="panel" aria-label="Conversion settings" style="flex:1.15 1 0">
-      <h3>Conversion Settings</h3>
+      <h3>Conversion Settings{#if it?.override} <span class="chip warn">for {it.name} only</span>{/if}</h3>
+      {#if it && !it.error}
+        <div class="row pad" data-testid="settings-scope">
+          {#if it.override}<span class="hint">These settings apply to this file only.</span><button class="small" data-testid="use-global" disabled={isBusy(it)} onclick={() => useGlobalSettings(it)}>Use the global settings</button>
+          {:else}<span class="hint">Editing the global settings (all files without their own).</span><button class="small" data-testid="use-own" disabled={isBusy(it)} onclick={() => useOwnSettings(it)}>Give {it.name} its own settings</button>{/if}
+        </div>
+      {/if}
       <div class="body">
       <div class="row"><label for="prn">Printer profile</label>
         <select id="prn" value={s.printerId} onchange={(e) => setPrinter((e.target as HTMLSelectElement).value)}>

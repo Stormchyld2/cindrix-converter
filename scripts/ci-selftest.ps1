@@ -131,6 +131,7 @@ Write-Host ("source files changed since the start: " + $(if ($changed.Count) { $
 if ($changed.Count) { $script:failures += "source-preservation" } else { $script:summary += "source-preservation: PASS ($($hashes.Count) fixtures, SHA-256 identical)" }
 
 # 4. rotated-page overlays measured against rendered pixels
+Run-Scenario -Name "batch" -TimeoutSec 240 -Spec @{ inputs = @("$srcA"); outDir = "$work\batch\out ü"; icc = $icc; hold = 2000 }
 Run-Scenario -Name "overlay" -TimeoutSec 180 -Spec @{ mixed = "$fx\geometry_mixed.pdf"; hold = 3000 }
 
 # 5. settings persistence across two real process launches (same portable data folder)

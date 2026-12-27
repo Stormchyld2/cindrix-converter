@@ -1,5 +1,5 @@
 // Scripted self-test for real-WebView2 validation. Enabled only when CINDRIX_SELFTEST holds a JSON spec:
-//   {"scenario":"main|missing-engine|behaviors|overlay|book|persist-write|persist-check|dragdrop", "result":"...", ...}
+//   {"scenario":"main|missing-engine|behaviors|overlay|book|persist-write|persist-check|dragdrop|batch", "result":"...", ...}
 // It drives the real UI DOM (clicks real buttons, reads rendered text, image sizes and pixels) and writes a
 // JSON result. It is a scripted check, not a substitute for a human trying the app.
 import { api } from "./api";
@@ -84,6 +84,7 @@ export async function selftestRun() {
     else if (sc === "persist-write") await scPersistWrite(spec, rec);
     else if (sc === "persist-check") await scPersistCheck(spec, rec);
     else if (sc === "dragdrop") await scDrag(spec, rec);
+    else if (sc === "batch") await scBatch(spec, rec);
     else rec("scenario", false, "unknown scenario " + sc);
   } catch (e) {
     rec("selftest-exception", false, String(e));
@@ -156,6 +157,46 @@ async function scMain(spec: Spec, rec: Rec) {
   rec("settings-engine-card", (q('[data-testid="engine-card"]')?.textContent ?? "").includes("Ghostscript"), (q('[data-testid="engine-card"]')?.textContent ?? "").slice(0, 200));
   app.screen = "convert";
   await sleep(500);
+}
+
+// ---------------------------------------------------------------- batch: per-file settings, duplicate, frozen snapshot (Package I)
+async function scBatch(spec: Spec, rec: Rec) {
+  await addPaths([spec.inputs![0]]);
+  await until(() => app.queue.length === 1, 15000, "queue");
+  await setupOut(spec);
+  const first = app.queue[0];
+  app.selectedId = first.id;
+  await sleep(200);
+  q<HTMLButtonElement>('[data-testid="use-own"]')?.click();
+  await sleep(200);
+  rec("own-settings-created", !!first.override && !!q('[data-testid="use-global"]'), first.override ? "override present" : "missing");
+  // edit the file's own settings: plain PDF, colours untouched
+  const own = first.override!;
+  own.standard = "pdf"; own.colorMode = "preserve";
+  await sleep(200);
+  rec("global-untouched-by-own-edit", app.settings!.options.standard !== "pdf", String(app.settings!.options.standard));
+  q<HTMLButtonElement>('[aria-label^="Duplicate "]')?.click();
+  await sleep(300);
+  rec("duplicate-queued", app.queue.length === 2 && app.queue[1].duplicateOf === first.id && !!app.queue[1].override, app.queue.map((x) => x.id + (x.duplicateOf ? "(dup)" : "")).join(", "));
+  const dup = app.queue[1];
+  q<HTMLButtonElement>('[data-testid="use-global"]')?.click();   // the duplicate goes back to the global settings
+  await sleep(200);
+  rec("duplicate-uses-global", !dup.override, dup.override ? "still own" : "global");
+  const globalStd = app.settings!.options.standard;
+  await sleep(200);
+  await clickConvert();
+  // change the global settings while the jobs are starting: a started job must keep its own frozen options
+  await sleep(150);
+  app.settings!.options.standard = "pdfA2b";
+  await waitAll(240000);
+  await until(() => app.queue.every((x) => !!x.report), 20000, "reports").catch(() => {});
+  const a = app.queue[0].report, b = app.queue[1].report;
+  rec("job1-own-snapshot", a?.options.standard === "pdf" && a?.options.colorMode === "preserve", `${a?.options.standard}/${a?.options.colorMode}`);
+  rec("job2-global-snapshot", b?.options.standard === globalStd, `${b?.options.standard} (global at start: ${globalStd})`);
+  rec("later-edit-not-applied", a?.options.standard !== "pdfA2b" && b?.options.standard !== "pdfA2b", "in-flight options unchanged by a later global edit");
+  const names = app.queue.map((x) => (x.outputPath ?? "").split(/[\\/]/).pop());
+  rec("outputs-distinct", names.every(Boolean) && new Set(names).size === 2, names.join(" | "));
+  rec("own-settings-chip", !!document.querySelector(".qcard .chip.warn"), "own settings badge shown");
 }
 
 // ---------------------------------------------------------------- missing engine

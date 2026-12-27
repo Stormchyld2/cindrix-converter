@@ -25,6 +25,10 @@ export interface QueueItem {
   readiness?: T.Readiness;
   counts?: { pass: number; fail: number; warn: number; unknown: number };
   printerId?: string | null;
+  /** Settings used for this file only (a copy of the global settings when the owner chose "own settings"). */
+  override?: T.Options | null;
+  /** Set on a duplicate: the queue entry it was copied from. */
+  duplicateOf?: string;
   /** Current source findings against the settings in force when they were measured. */
   preflight?: T.PreflightResult;
   preflightKey?: string;
@@ -83,7 +87,49 @@ export const errText = (e: unknown) => (typeof e === "string" ? e : e instanceof
 export function settingsKey(it?: QueueItem | null): string {
   const s = app.settings;
   if (!s) return "";
-  return JSON.stringify([$state.snapshot(s.options), it?.printerId ?? s.printerId]);
+  return JSON.stringify([$state.snapshot(it?.override ?? s.options), it?.printerId ?? s.printerId]);
+}
+
+/** The options that apply to one queue item: its own settings when it has them, otherwise the global ones. */
+export function effectiveOptions(it?: QueueItem | null): T.Options {
+  return (it?.override ?? app.settings?.options ?? emptyOptions()) as T.Options;
+}
+/** Give the file its own copy of the current settings (edited independently of the global ones). */
+export function useOwnSettings(it: QueueItem) {
+  if (!app.settings || isBusy(it)) return;
+  it.override = structuredClone($state.snapshot(app.settings.options)) as T.Options;
+  revalidate();
+}
+export function useGlobalSettings(it: QueueItem) {
+  it.override = null;
+  revalidate();
+}
+/** Queue the same file again so it can be converted with different settings; the original entry is untouched. */
+export function duplicateItem(it: QueueItem) {
+  if (!app.settings) return;
+  const copy: QueueItem = {
+    ...structuredClone($state.snapshot(it)) as QueueItem,
+    id: `q${nextId++}`,
+    state: "queued",
+    page: 0,
+    message: "",
+    jobId: undefined,
+    outputPath: undefined,
+    outputSize: undefined,
+    elapsedMs: undefined,
+    readiness: undefined,
+    counts: undefined,
+    report: undefined,
+    reportKey: undefined,
+    preflight: undefined,
+    checked: true,
+    duplicateOf: it.id,
+    override: structuredClone($state.snapshot(it.override ?? app.settings.options)) as T.Options,
+  };
+  const i = app.queue.findIndex((q) => q.id === it.id);
+  app.queue.splice(i + 1, 0, copy);
+  app.selectedId = copy.id;
+  revalidate();
 }
 export const preflightStale = (it?: QueueItem | null) => !!it?.preflight && it.preflightKey !== settingsKey(it);
 
@@ -112,8 +158,9 @@ export function configWarnings(): string[] {
   const s = app.settings;
   if (!s) return [];
   const out: string[] = [];
-  const prn = app.presets.find((p) => p.id === s.printerId);
-  const icc = s.options.icc;
+  const it = selected();
+  const prn = app.presets.find((p) => p.id === (it?.override ? (it.printerId ?? s.printerId) : s.printerId));
+  const icc = opts().icc;
   const hint = prn?.iccHint ?? "";
   if (prn && icc && hint) {
     const keys = ["GRACoL", "SWOP", "FOGRA", "CRPC", "sRGB"].filter((k) => hint.toLowerCase().includes(k.toLowerCase()));
@@ -134,7 +181,13 @@ export function selected(): QueueItem | undefined {
   return app.queue.find((q) => q.id === app.selectedId);
 }
 export function opts(): T.Options {
-  return app.settings?.options ?? emptyOptions();
+  return effectiveOptions(selected());
+}
+/** Replace the options being edited (the selected file's own settings, or the global ones). */
+export function setOptions(o: T.Options) {
+  const it = selected();
+  if (it?.override) it.override = o;
+  else if (app.settings) app.settings.options = o;
 }
 
 export async function refreshEngine() {
@@ -168,7 +221,7 @@ export function revalidate() {
   valTimer = setTimeout(async () => {
     if (!app.settings) return;
     try {
-      app.conflicts = await api.validate($state.snapshot(app.settings.options) as T.Options);
+      app.conflicts = await api.validate($state.snapshot(opts()) as T.Options);
     } catch (e) {
       app.conflicts = [{ field: "options", message: errText(e) }];
     }
@@ -184,7 +237,7 @@ function matchIcc(mode: T.ColorMode): T.IccRef | null {
 }
 
 export function setStandard(s: T.Standard) {
-  const o = app.settings!.options;
+  const o = opts();
   o.standard = s;
   const xa = s === "pdfX1a" || s === "pdfX3";
   const x = xa || s === "pdfX4";
@@ -203,18 +256,21 @@ function iccMatchesMode(o: T.Options): boolean {
   return n === 0 || o.icc?.components === n;
 }
 export function setColorMode(m: T.ColorMode) {
-  const o = app.settings!.options;
+  const o = opts();
   o.colorMode = m;
   if (!o.icc || !iccMatchesMode(o)) o.icc = matchIcc(m);
   scheduleSave();
 }
 export async function setPrinter(id: string) {
   const s = app.settings!;
-  s.printerId = id;
+  const it = selected();
+  if (it?.override) it.printerId = id;
+  else s.printerId = id;
   try {
-    const o = await applyPreset($state.snapshot(s.options) as T.Options, id);
-    o.icc = s.options.icc && ((o.colorMode === "cmyk" && s.options.icc.components === 4) || (o.colorMode === "gray" && s.options.icc.components === 1) || (o.colorMode === "rgb" && s.options.icc.components === 3)) ? s.options.icc : matchIcc(o.colorMode);
-    s.options = o;
+    const cur = opts();
+    const o = await applyPreset($state.snapshot(cur) as T.Options, id);
+    o.icc = cur.icc && ((o.colorMode === "cmyk" && cur.icc.components === 4) || (o.colorMode === "gray" && cur.icc.components === 1) || (o.colorMode === "rgb" && cur.icc.components === 3)) ? cur.icc : matchIcc(o.colorMode);
+    setOptions(o);
   } catch (e) {
     toast("error", errText(e));
   }
@@ -321,6 +377,10 @@ export function removeItem(id: string) {
   app.queue.splice(i, 1);
   if (app.selectedId === id) app.selectedId = app.queue[Math.min(i, app.queue.length - 1)]?.id ?? null;
 }
+export function selectItem(id: string) {
+  app.selectedId = id;
+  revalidate();
+}
 export function moveItem(id: string, d: number) {
   const i = app.queue.findIndex((q) => q.id === id);
   const j = i + d;
@@ -365,6 +425,21 @@ export async function startConvert(overwriteApproved = false, only?: QueueItem[]
     toast("error", "Fix the incompatible settings first: " + app.conflicts.map((c) => c.message).join(" "), 10000);
     return;
   }
+  // files with their own settings are checked individually, before anything is started
+  for (const q of items) {
+    if (!q.override) continue;
+    try {
+      const c = await api.validate($state.snapshot(q.override) as T.Options);
+      if (c.length) {
+        selectItem(q.id);
+        toast("error", `${q.name} has its own settings that cannot be used: ${c.map((x) => x.message).join(" ")}`, 12000);
+        return;
+      }
+    } catch (e) {
+      toast("error", `Could not validate settings for ${q.name}: ${errText(e)}`);
+      return;
+    }
+  }
   for (const it of items) {
     it.state = "queued";
     it.message = "Waiting";
@@ -375,7 +450,8 @@ export async function startConvert(overwriteApproved = false, only?: QueueItem[]
   app.running = true;
   try {
     await api.startBatch({
-      items: items.map((q) => ({ id: q.id, path: q.path, printerId: q.printerId ?? s.printerId })),
+      // every job receives its own frozen copy of the options: later edits never reach a job that has started
+      items: items.map((q) => ({ id: q.id, path: q.path, printerId: q.printerId ?? s.printerId, options: $state.snapshot(q.override ?? s.options) })),
       options: $state.snapshot(s.options),
       outputDir: s.outputDir,
       naming: s.naming,
@@ -402,7 +478,7 @@ export async function retry(it: QueueItem) {
 export async function runItemPreflight(it: QueueItem, withInk = false) {
   try {
     const key = settingsKey(it);
-    it.preflight = await api.preflight(it.path, $state.snapshot(app.settings!.options) as T.Options, it.printerId ?? app.settings!.printerId, "source", withInk);
+    it.preflight = await api.preflight(it.path, $state.snapshot(effectiveOptions(it)) as T.Options, it.printerId ?? app.settings!.printerId, "source", withInk);
     it.preflightKey = key;
   } catch (e) {
     toast("error", `Preflight failed: ${errText(e)}`);

@@ -1,6 +1,6 @@
 <script lang="ts">
   import InkSummary from "./InkSummary.svelte";
-  import { app, runItemPreflight, preflightStale, settingsKey, scheduleSave, openPreflight, toast, type QueueItem } from "../lib/state.svelte";
+  import { app, effectiveOptions, runItemPreflight, preflightStale, settingsKey, scheduleSave, openPreflight, toast, type QueueItem } from "../lib/state.svelte";
   import type { Remedy, RemedyCategory } from "../lib/types";
   import { readinessText } from "../lib/format";
   import ChecksList from "./ChecksList.svelte";
@@ -33,7 +33,7 @@
     const a = r.action;
     if (!a) return;
     if (a.kind === "setOption") {
-      (app.settings!.options as unknown as Record<string, unknown>)[a.field] = a.value;
+      (effectiveOptions(item) as unknown as Record<string, unknown>)[a.field] = a.value;
       scheduleSave();
       toast("info", `${a.label}. Re-run the source check to see the effect.`);
     } else app.screen = a.screen as typeof app.screen;
