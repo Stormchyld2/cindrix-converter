@@ -16,6 +16,7 @@ pub mod options;
 pub mod presets;
 pub mod quality;
 pub mod raster;
+pub mod recipes;
 pub mod report;
 pub mod storage;
 pub mod types;

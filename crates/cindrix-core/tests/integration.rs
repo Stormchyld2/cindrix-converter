@@ -1171,3 +1171,44 @@ fn g_heatmap_agrees_with_the_measured_tac_and_is_a_valid_png() {
         pos += 12 + len;
     }
 }
+
+#[test]
+fn k_starter_recipes_resolve_validate_and_convert_with_real_engine() {
+    use cindrix_core::recipes;
+    let g = need_gs!();
+    let e = env();
+    let (_keep, profiles) = bundled_lib();
+    let lib = cindrix_core::storage::IccLibrary { profiles };
+    let printers = cindrix_core::presets::builtin();
+    let input = e.fx.join("mixed_color.pdf");
+    for mut r in recipes::starters() {
+        recipes::resolve(&mut r, &lib);
+        let problems = recipes::validate(&r, &lib, &printers);
+        assert!(problems.is_empty(), "{}: {:?}", r.name, problems);
+        assert!(r.options.icc.is_some(), "{} has no profile", r.name);
+        let rep = run(g, &job(&e, &input, r.options.clone()));
+        // the owner-intent recipe either publishes or is rejected by a REAL check, never an engine/option error
+        assert!(!rep.status_reason.contains("Incompatible options"), "{}: {}", r.name, rep.status_reason);
+        assert!(rep.output_path.is_some(), "{}: {}", r.name, rep.status_reason);
+        if let Some(out) = &rep.output_inspection {
+            // content colour space follows the recipe
+            let sp = spaces(&rep);
+            match r.options.color_mode {
+                ColorMode::Cmyk => assert!(!sp.iter().any(|s| s.contains("RGB")), "{}: {:?}", r.name, sp),
+                ColorMode::Gray => assert!(!sp.iter().any(|s| s.contains("RGB") || s.contains("CMYK")), "{}: {:?}", r.name, sp),
+                _ => {}
+            }
+            assert_eq!(out.page_count, 4);
+        }
+    }
+    // a recipe naming a missing printer or an unregistered profile is reported, not applied
+    let mut bad = recipes::starters().remove(0);
+    bad.printer_id = Some("no-such-printer".into());
+    bad.icc_bundled_id = Some("not-a-profile".into());
+    let p = recipes::validate(&bad, &lib, &printers);
+    assert!(p.iter().any(|m| m.contains("no-such-printer")) && p.iter().any(|m| m.contains("not-a-profile")), "{:?}", p);
+    let mut wrong = recipes::starters().remove(0);
+    wrong.printer_id = Some("kdp-interior".into());
+    wrong.options.standard = OutputStandard::PdfA2b;
+    assert!(recipes::validate(&wrong, &lib, &printers).iter().any(|m| m.contains("does not accept")));
+}

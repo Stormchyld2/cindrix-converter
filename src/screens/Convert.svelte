@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, pickPdfs, pickFolder, pickFile } from "../lib/api";
-  import { app, configIssues, configWarnings, openPreflight, addPaths, ingest, removeItem, moveItem, selectItem, duplicateItem, useOwnSettings, useGlobalSettings, setOptions, opts, clearAll, clearCompleted, pendingItems, startConvert, cancelAll, retry, isBusy, runItemPreflight, selected, setStandard, setColorMode, setPrinter, scheduleSave, toast, errText, refreshIcc, printer } from "../lib/state.svelte";
+  import { app, configIssues, configWarnings, openPreflight, addPaths, ingest, removeItem, moveItem, selectItem, duplicateItem, useOwnSettings, useGlobalSettings, applyRecipe, setOptions, opts, clearAll, clearCompleted, pendingItems, startConvert, cancelAll, retry, isBusy, runItemPreflight, selected, setStandard, setColorMode, setPrinter, scheduleSave, toast, errText, refreshIcc, printer } from "../lib/state.svelte";
   import { convertEdit, STANDARD_SIZES, fromInches, round } from "../lib/geometry";
   import { bytes, standardLabel, readinessText } from "../lib/format";
   import type { Standard, ColorMode, IccCandidate, QualityInfo, Preset, Options, ImageClass, Units } from "../lib/types";
@@ -106,7 +106,7 @@
             <span>{bytes(q.size)}{q.outputSize ? ` → ${bytes(q.outputSize)}` : ""}</span>
             {#if q.pages}<span>{q.pages} pages</span>{/if}
             <span title="Printer profile">{profName(q)}</span>
-            {#if q.override}<span class="chip warn" title="This file uses its own settings">own settings</span>{/if}
+            {#if q.override}<span class="chip warn" title="This file uses its own settings">{q.recipeName ? `recipe: ${q.recipeName}` : "own settings"}</span>{/if}
             {#if q.duplicateOf}<span class="hint">duplicate</span>{/if}
             {#if q.elapsedMs}<span>{(q.elapsedMs / 1000).toFixed(1)} s</span>{/if}
           </div>
@@ -153,8 +153,10 @@
       <h3>Conversion Settings{#if it?.override} <span class="chip warn">for {it.name} only</span>{/if}</h3>
       {#if it && !it.error}
         <div class="row pad" data-testid="settings-scope">
-          {#if it.override}<span class="hint">These settings apply to this file only.</span><button class="small" data-testid="use-global" disabled={isBusy(it)} onclick={() => useGlobalSettings(it)}>Use the global settings</button>
+          {#if it.override}<span class="hint">These settings apply to this file only{it.recipeName ? ` (started from the recipe ${it.recipeName})` : ""}.</span><button class="small" data-testid="use-global" disabled={isBusy(it)} onclick={() => useGlobalSettings(it)}>Use the global settings</button>
           {:else}<span class="hint">Editing the global settings (all files without their own).</span><button class="small" data-testid="use-own" disabled={isBusy(it)} onclick={() => useOwnSettings(it)}>Give {it.name} its own settings</button>{/if}
+          <select aria-label="Apply a recipe to this file" data-testid="recipe-select" style="width:auto" disabled={isBusy(it)} onchange={(e) => { const sel = e.target as HTMLSelectElement; const rc = app.recipes.find((x) => x.id === sel.value); if (rc) applyRecipe([it], rc); sel.value = ""; }}>
+            <option value="">Apply recipe…</option>{#each app.recipes as rc}<option value={rc.id} disabled={!!rc.problems?.length}>{rc.name}</option>{/each}</select>
         </div>
       {/if}
       <div class="body">

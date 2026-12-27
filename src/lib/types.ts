@@ -418,3 +418,18 @@ export interface JobDone {
   warn: number;
   unknown: number;
 }
+
+export interface Recipe {
+  id: string;
+  name: string;
+  description: string;
+  builtin: boolean;
+  version: number;
+  printerId: string | null;
+  iccBundledId: string | null;
+  options: Options;
+  created: string;
+  updated: string;
+  problems?: string[];
+}
+export interface RecipeList { recipes: Recipe[]; defaultId: string | null }

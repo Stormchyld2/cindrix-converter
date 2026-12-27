@@ -1,9 +1,9 @@
 // Scripted self-test for real-WebView2 validation. Enabled only when CINDRIX_SELFTEST holds a JSON spec:
-//   {"scenario":"main|missing-engine|behaviors|overlay|book|persist-write|persist-check|dragdrop|batch", "result":"...", ...}
+//   {"scenario":"main|missing-engine|behaviors|overlay|book|persist-write|persist-check|dragdrop|batch|recipes", "result":"...", ...}
 // It drives the real UI DOM (clicks real buttons, reads rendered text, image sizes and pixels) and writes a
 // JSON result. It is a scripted check, not a substitute for a human trying the app.
 import { api } from "./api";
-import { app, addPaths, refreshIcc, refreshEngine, setColorMode, setStandard, scheduleSave, isBusy } from "./state.svelte";
+import { app, addPaths, refreshIcc, refreshEngine, refreshRecipes, setColorMode, setStandard, scheduleSave, isBusy } from "./state.svelte";
 
 interface Spec {
   scenario?: string;
@@ -85,6 +85,7 @@ export async function selftestRun() {
     else if (sc === "persist-check") await scPersistCheck(spec, rec);
     else if (sc === "dragdrop") await scDrag(spec, rec);
     else if (sc === "batch") await scBatch(spec, rec);
+    else if (sc === "recipes") await scRecipes(spec, rec);
     else rec("scenario", false, "unknown scenario " + sc);
   } catch (e) {
     rec("selftest-exception", false, String(e));
@@ -197,6 +198,83 @@ async function scBatch(spec: Spec, rec: Rec) {
   const names = app.queue.map((x) => (x.outputPath ?? "").split(/[\\/]/).pop());
   rec("outputs-distinct", names.every(Boolean) && new Set(names).size === 2, names.join(" | "));
   rec("own-settings-chip", !!document.querySelector(".qcard .chip.warn"), "own settings badge shown");
+}
+
+// ---------------------------------------------------------------- recipes (Package K)
+async function scRecipes(spec: Spec, rec: Rec) {
+  await addPaths([spec.inputs![0]]);
+  await until(() => app.queue.length === 1, 15000, "queue");
+  await setupOut(spec);
+  const names = ["Cindrix Premium Print", "Cindrix Standard Print", "Cindrix Digital Edition", "Cindrix Grayscale Edition", "Cindrix Proof Copy", "Cindrix Archival Master"];
+  await refreshRecipes();
+  const builtin = app.recipes.filter((r) => r.builtin);
+  rec("starter-recipes", names.every((n) => builtin.some((r) => r.name === n)) && builtin.every((r) => !r.problems?.length), builtin.map((r) => r.name + (r.problems?.length ? " !" + r.problems.join(";") : "")).join(", "));
+  app.screen = "recipes";
+  await sleep(400);
+  rec("recipes-screen", !!q('[data-testid="recipe-list"]'), "rendered");
+  // save the global settings as a recipe through the UI
+  const name = q<HTMLInputElement>('[data-testid="recipe-name"]')!;
+  name.value = "Selftest recipe"; name.dispatchEvent(new Event("input", { bubbles: true }));
+  await sleep(100);
+  q<HTMLButtonElement>('[data-testid="recipe-save-current"]')?.click();
+  await until(() => app.recipes.some((r) => r.name === "Selftest recipe"), 5000, "saved").catch(() => {});
+  const mine = app.recipes.find((r) => r.name === "Selftest recipe");
+  rec("recipe-saved", !!mine && !mine.builtin, mine?.id ?? "missing");
+  // persisted as JSON: reload from the backend
+  await refreshRecipes();
+  rec("recipe-persisted", app.recipes.some((r) => r.name === "Selftest recipe"), "present after reload");
+  // starter recipes are read-only; duplicates are not; a clashing name is refused
+  let ro = false; try { await api.saveRecipe({ ...builtin[0], name: "x" }); } catch { ro = true; }
+  rec("starter-read-only", ro, "saving over a starter is refused");
+  let clash = false; try { await api.saveRecipe({ ...mine!, id: "", name: "selftest RECIPE" }); } catch { clash = true; }
+  rec("name-clash-refused", clash, "duplicate name refused");
+  // export / import never overwrites
+  const file = spec.outDir + "/recipe-export.json";
+  await api.exportRecipe(mine!.id, file);
+  const imp = await api.importRecipe(file);
+  await refreshRecipes();
+  rec("recipe-import", imp.id !== mine!.id && imp.name !== mine!.name && !imp.builtin && app.recipes.length >= 8, `${imp.name} (${imp.id})`);
+  await api.deleteRecipe(imp.id);
+  let delBuiltin = false; try { await api.deleteRecipe(builtin[0].id); } catch { delBuiltin = true; }
+  rec("delete-rules", delBuiltin, "starter cannot be deleted; imported copy deleted");
+  // default recipe applies to files added afterwards
+  const std = app.recipes.find((r) => r.name === "Cindrix Standard Print")!;
+  await api.setDefaultRecipe(std.id);
+  await refreshRecipes();
+  // apply the starter to the queued file through the UI and convert with it
+  app.screen = "convert";
+  await sleep(400);
+  const sel = q<HTMLSelectElement>('[data-testid="recipe-select"]');
+  if (sel) { sel.value = std.id; sel.dispatchEvent(new Event("change", { bubbles: true })); }
+  await sleep(300);
+  const it = app.queue[0];
+  rec("recipe-applied-to-file", it.recipeName === "Cindrix Standard Print" && it.override?.standard === "pdfX1a", `${it.recipeName} ${it.override?.standard}`);
+  await clickConvert();
+  await waitAll(240000);
+  await until(() => !!app.queue[0].report, 20000, "report").catch(() => {});
+  const r = app.queue[0].report;
+  rec("recipe-job-snapshot", r?.options.standard === "pdfX1a" && r?.options.compression.preset === "printQuality" && r?.options.colorMode === "cmyk", `${r?.options.standard}/${r?.options.compression.preset}/${r?.options.colorMode}`);
+  // the fixture's rich-black areas exceed 300% ink: the recipe's ink check must reject it (a real decision), or the job succeeds
+  const first = app.queue[0];
+  rec("recipe-job-decided-by-checks", ["succeeded", "warning"].includes(first.state) || (first.state === "failed" && first.message.includes("Total area coverage") && !first.outputPath), `${first.state} ${first.message.slice(0, 120)}`);
+  // a recipe without an ink limit publishes the same file
+  const proof = app.recipes.find((x) => x.name === "Cindrix Proof Copy")!;
+  const sel2 = q<HTMLSelectElement>('[data-testid="recipe-select"]');
+  if (sel2) { sel2.value = proof.id; sel2.dispatchEvent(new Event("change", { bubbles: true })); }
+  await sleep(300);
+  await clickConvert();
+  await waitAll(240000);
+  await until(() => app.queue[0].report?.options.compression.preset === "screenProof", 20000, "report 2").catch(() => {});
+  const r2 = app.queue[0].report;
+  rec("recipe-job-result", ["succeeded", "warning"].includes(app.queue[0].state) && r2?.options.standard === "pdf" && r2?.options.compression.preset === "screenProof", `${app.queue[0].state} ${r2?.options.standard}/${r2?.options.compression.preset} ${app.queue[0].message.slice(0, 100)}`);
+  // default recipe: a file added later gets it
+  await api.setDefaultRecipe(std.id);
+  await refreshRecipes();
+  await addPaths([spec.inputs![0].replace("geometry_alternating", "images")]);
+  await until(() => app.queue.length === 2, 10000, "second file").catch(() => {});
+  rec("default-recipe-on-new-file", app.queue[1]?.recipeName === "Cindrix Standard Print", String(app.queue[1]?.recipeName));
+  await api.setDefaultRecipe(null);
+  await api.deleteRecipe(mine!.id);
 }
 
 // ---------------------------------------------------------------- missing engine

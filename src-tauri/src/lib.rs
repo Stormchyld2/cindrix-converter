@@ -290,6 +290,143 @@ fn import_preset(st: State<AppState>, path: String) -> Result<PrinterProfile, St
     Ok(p)
 }
 
+// ---- production recipes (Package K) ------------------------------------
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecipeView {
+    #[serde(flatten)]
+    recipe: cindrix_core::recipes::Recipe,
+    /// Why this recipe cannot be applied on this installation (empty = usable).
+    problems: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecipeList {
+    recipes: Vec<RecipeView>,
+    default_id: Option<String>,
+}
+
+fn all_printers(st: &AppState) -> Vec<PrinterProfile> {
+    let mut v = presets::builtin();
+    v.extend(st.store.load::<UserPresets>("presets.json", presets::PRESET_SCHEMA).value.profiles);
+    v
+}
+
+fn recipe_list(st: &AppState) -> RecipeList {
+    use cindrix_core::recipes;
+    let book: recipes::RecipeBook = st.store.load("recipes.json", recipes::RECIPE_SCHEMA).value;
+    let lib = st.store.load::<IccLibrary>("icc.json", 1).value;
+    let printers = all_printers(st);
+    let mut out = Vec::new();
+    for mut r in recipes::starters().into_iter().chain(book.recipes.into_iter()) {
+        recipes::resolve(&mut r, &lib);
+        let problems = recipes::validate(&r, &lib, &printers);
+        out.push(RecipeView { recipe: r, problems });
+    }
+    RecipeList { recipes: out, default_id: book.default_id }
+}
+
+#[tauri::command]
+fn list_recipes(st: State<AppState>) -> RecipeList {
+    recipe_list(&st)
+}
+
+/// Create or replace a user recipe (same id = edit / rename). Built-in ids are read-only.
+#[tauri::command]
+fn save_recipe(st: State<AppState>, mut recipe: cindrix_core::recipes::Recipe) -> Result<cindrix_core::recipes::Recipe, String> {
+    use cindrix_core::recipes;
+    if recipes::starters().iter().any(|r| r.id == recipe.id) {
+        return Err("The starter recipes are read-only. Duplicate one to change it.".into());
+    }
+    if recipe.name.trim().is_empty() {
+        return Err("A recipe needs a name.".into());
+    }
+    let mut book: recipes::RecipeBook = st.store.load("recipes.json", recipes::RECIPE_SCHEMA).value;
+    let now = convert::iso_now();
+    if recipe.id.trim().is_empty() {
+        recipe.id = format!("recipe-{}", convert::new_job_id());
+    }
+    if book.recipes.iter().any(|r| r.id != recipe.id && r.name.trim().eq_ignore_ascii_case(recipe.name.trim())) || recipes::starters().iter().any(|r| r.name.eq_ignore_ascii_case(recipe.name.trim())) {
+        return Err(format!("A recipe named '{}' already exists.", recipe.name.trim()));
+    }
+    recipe.name = recipe.name.trim().to_string();
+    recipe.builtin = false;
+    recipe.icc_bundled_id = None;
+    recipe.version = recipe.version.max(1);
+    recipe.updated = now.clone();
+    if let Some(old) = book.recipes.iter().find(|r| r.id == recipe.id) {
+        recipe.created = old.created.clone();
+    } else {
+        recipe.created = now;
+    }
+    book.recipes.retain(|r| r.id != recipe.id);
+    book.recipes.push(recipe.clone());
+    st.store.save("recipes.json", recipes::RECIPE_SCHEMA, &book)?;
+    Ok(recipe)
+}
+
+#[tauri::command]
+fn delete_recipe(st: State<AppState>, id: String) -> Result<(), String> {
+    use cindrix_core::recipes;
+    let mut book: recipes::RecipeBook = st.store.load("recipes.json", recipes::RECIPE_SCHEMA).value;
+    let before = book.recipes.len();
+    book.recipes.retain(|r| r.id != id);
+    if book.recipes.len() == before {
+        return Err("Only your own recipes can be deleted; the starter recipes are built in.".into());
+    }
+    if book.default_id.as_deref() == Some(id.as_str()) {
+        book.default_id = None;
+    }
+    st.store.save("recipes.json", recipes::RECIPE_SCHEMA, &book)
+}
+
+#[tauri::command]
+fn set_default_recipe(st: State<AppState>, id: Option<String>) -> Result<(), String> {
+    use cindrix_core::recipes;
+    let mut book: recipes::RecipeBook = st.store.load("recipes.json", recipes::RECIPE_SCHEMA).value;
+    if let Some(i) = &id {
+        if !book.recipes.iter().any(|r| &r.id == i) && !recipes::starters().iter().any(|r| &r.id == i) {
+            return Err("Unknown recipe.".into());
+        }
+    }
+    book.default_id = id;
+    st.store.save("recipes.json", recipes::RECIPE_SCHEMA, &book)
+}
+
+#[tauri::command]
+fn export_recipe(st: State<AppState>, id: String, path: String) -> Result<(), String> {
+    let r = recipe_list(&st).recipes.into_iter().find(|r| r.recipe.id == id).ok_or("Unknown recipe")?;
+    let text = serde_json::to_vec_pretty(&cindrix_core::recipes::to_export(&r.recipe)).map_err(s)?;
+    std::fs::write(path, text).map_err(s)
+}
+
+#[tauri::command]
+fn import_recipe(st: State<AppState>, path: String) -> Result<RecipeView, String> {
+    use cindrix_core::recipes;
+    let b = std::fs::read(&path).map_err(s)?;
+    if b.len() > 2 << 20 {
+        return Err("Recipe file is too large.".into());
+    }
+    let text = String::from_utf8(b).map_err(|_| "Recipe file is not valid UTF-8 text.".to_string())?;
+    let book: recipes::RecipeBook = st.store.load("recipes.json", recipes::RECIPE_SCHEMA).value;
+    let ids: Vec<String> = book.recipes.iter().map(|r| r.id.clone()).collect();
+    let mut r = recipes::parse_export(&text, &ids, &convert::iso_now())?;
+    // a name clash never replaces an existing recipe
+    let names: Vec<String> = book.recipes.iter().map(|r| r.name.to_lowercase()).chain(recipes::starters().into_iter().map(|r| r.name.to_lowercase())).collect();
+    let mut name = r.name.clone();
+    let mut n = 1;
+    while names.contains(&name.to_lowercase()) {
+        n += 1;
+        name = format!("{} (imported{})", r.name, if n > 2 { format!(" {n}") } else { String::new() });
+    }
+    r.name = name;
+    // refuse recipes whose options cannot even be parsed into a valid combination
+    let saved = save_recipe(st.clone(), r)?;
+    recipe_list(&st).recipes.into_iter().find(|v| v.recipe.id == saved.id).ok_or_else(|| "Imported recipe vanished".to_string())
+}
+
 // ---- ICC library -------------------------------------------------------
 
 #[tauri::command]
@@ -963,6 +1100,12 @@ pub fn run() {
             icc_list,
             icc_bundle_report,
             quality_presets,
+            list_recipes,
+            save_recipe,
+            delete_recipe,
+            set_default_recipe,
+            export_recipe,
+            import_recipe,
             profile_requirements,
             ink_heatmap,
             apply_quality,

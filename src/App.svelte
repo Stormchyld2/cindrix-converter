@@ -6,12 +6,13 @@
   import Convert from "./screens/Convert.svelte";
   import Preflight from "./screens/Preflight.svelte";
   import Profiles from "./screens/Profiles.svelte";
+  import Recipes from "./screens/Recipes.svelte";
   import Icc from "./screens/Icc.svelte";
   import Settings from "./screens/Settings.svelte";
   import History from "./screens/History.svelte";
   import ReportModal from "./components/ReportModal.svelte";
 
-  const tabs: [Screen, string][] = [["convert", "Convert"], ["preflight", "Preflight"], ["profiles", "Profiles"], ["icc", "ICC & Color"], ["settings", "Settings"], ["history", "History"]];
+  const tabs: [Screen, string][] = [["convert", "Convert"], ["preflight", "Preflight"], ["profiles", "Profiles"], ["recipes", "Recipes"], ["icc", "ICC & Color"], ["settings", "Settings"], ["history", "History"]];
   let win: ReturnType<typeof getCurrentWindow> | null = null;
   onMount(async () => {
     try { win = getCurrentWindow(); } catch { win = null; }
@@ -53,6 +54,7 @@
     {:else if app.screen === "convert"}<Convert />
     {:else if app.screen === "preflight"}<Preflight />
     {:else if app.screen === "profiles"}<Profiles />
+    {:else if app.screen === "recipes"}<Recipes />
     {:else if app.screen === "icc"}<Icc />
     {:else if app.screen === "settings"}<Settings />
     {:else}<History />{/if}

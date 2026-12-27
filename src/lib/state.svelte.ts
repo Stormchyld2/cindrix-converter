@@ -3,7 +3,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type * as T from "./types";
 import { baseName } from "./format";
 
-export type Screen = "convert" | "preflight" | "profiles" | "icc" | "settings" | "history";
+export type Screen = "convert" | "preflight" | "profiles" | "recipes" | "icc" | "settings" | "history";
 export type ItemState = "queued" | "inspecting" | "converting" | "validating" | "analyzing" | "publishing" | "succeeded" | "warning" | "failed" | "canceled";
 
 export interface QueueItem {
@@ -29,6 +29,9 @@ export interface QueueItem {
   override?: T.Options | null;
   /** Set on a duplicate: the queue entry it was copied from. */
   duplicateOf?: string;
+  /** Recipe applied to this file (its options are copied into `override`). */
+  recipeId?: string | null;
+  recipeName?: string | null;
   /** Current source findings against the settings in force when they were measured. */
   preflight?: T.PreflightResult;
   preflightKey?: string;
@@ -55,6 +58,8 @@ export const app = $state({
   presets: [] as T.PrinterProfile[],
   icc: [] as T.IccRef[],
   iccReport: null as T.IccSyncReport | null,
+  recipes: [] as T.Recipe[],
+  defaultRecipeId: null as string | null,
   queue: [] as QueueItem[],
   selectedId: null as string | null,
   running: false,
@@ -102,6 +107,8 @@ export function useOwnSettings(it: QueueItem) {
 }
 export function useGlobalSettings(it: QueueItem) {
   it.override = null;
+  it.recipeId = null;
+  it.recipeName = null;
   revalidate();
 }
 /** Queue the same file again so it can be converted with different settings; the original entry is untouched. */
@@ -198,6 +205,29 @@ export async function refreshIcc() {
   app.iccReport = await api.iccBundleReport();
 }
 const sortIcc = (a: T.IccRef, b: T.IccRef) => Number(!!b.meta?.essential) - Number(!!a.meta?.essential) || (a.meta?.origin === "bundled" ? 0 : 1) - (b.meta?.origin === "bundled" ? 0 : 1);
+export async function refreshRecipes() {
+  const l = await api.listRecipes();
+  app.recipes = l.recipes;
+  app.defaultRecipeId = l.defaultId;
+}
+/** Give files the recipe's settings (a frozen copy: later recipe edits do not change files already set up). */
+export function applyRecipe(items: QueueItem[], r: T.Recipe): number {
+  if (r.problems?.length) {
+    toast("error", `${r.name} cannot be used here: ${r.problems.join(" ")}`, 12000);
+    return 0;
+  }
+  let n = 0;
+  for (const it of items) {
+    if (isBusy(it) || it.error) continue;
+    it.override = structuredClone($state.snapshot(r.options)) as T.Options;
+    if (r.printerId) it.printerId = r.printerId;
+    it.recipeId = r.id;
+    it.recipeName = r.name;
+    n++;
+  }
+  revalidate();
+  return n;
+}
 export async function refreshPresets() {
   app.presets = await api.presets();
 }
@@ -286,7 +316,7 @@ export async function loadAll() {
   app.settings = b.settings;
   app.startupWarnings = [...b.startupWarnings, ...(b.warning ? [b.warning] : [])];
   for (const w of app.startupWarnings) toast("warn", w, 0);
-  await Promise.all([refreshEngine(), refreshIcc(), refreshPresets()]);
+  await Promise.all([refreshEngine(), refreshIcc(), refreshPresets(), refreshRecipes().catch(() => {})]);
   if (app.settings && !app.settings.options.icc) {
     const o = app.settings.options;
     if (o.colorMode !== "preserve") o.icc = matchIcc(o.colorMode);
@@ -366,6 +396,8 @@ export function ingest(infos: T.FileInfo[]) {
       message: f.error ?? "",
     });
   }
+  const def = app.recipes.find((r) => r.id === app.defaultRecipeId);
+  if (def && !def.problems?.length) applyRecipe(app.queue.filter((q) => !q.override && !q.recipeId && q.state === "queued"), def);
   if (!app.selectedId && app.queue.length) app.selectedId = app.queue.find((q) => !q.error)?.id ?? app.queue[0].id;
   if (dup) toast("info", `${dup} file(s) were already in the queue.`);
   if (bad) toast("warn", `${bad} file(s) could not be added (not a readable, unprotected PDF). See the queue for details.`);
