@@ -3,7 +3,7 @@
   import { api } from "../lib/api";
   import type { Inspection } from "../lib/types";
   import { selected, errText, toast, app } from "../lib/state.svelte";
-  import { overlayRects } from "../lib/overlay";
+  import { overlayRects, trimText } from "../lib/overlay";
   let view = $state<"original" | "converted" | "side">("original");
   let srcB = $state("");
   let page = $state(1);
@@ -67,4 +67,5 @@
     {#if srcB}<div class="pvwrap" data-testid="preview-b"><img src={srcB} class:fit={zoom === 1} alt="Converted page {page}" /></div>{/if}
   {/if}
 </div>
+<div class="hint" style="padding:3px 10px" data-testid="trim-text">{trimText(pg)}</div>
 <div class="hint" style="padding:3px 10px">Preview is an RGB rendering by Ghostscript, not a colour proof. Cyan = TrimBox, magenta dashed = BleedBox.{#if busy} Rendering…{/if}</div>

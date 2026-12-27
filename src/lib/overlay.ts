@@ -39,3 +39,16 @@ export function visualSize(pg: Page | undefined): { w: number; h: number } {
   const rot = ((pg.rotate % 360) + 360) % 360;
   return rot === 90 || rot === 270 ? { w: h, h: w } : { w, h };
 }
+
+const f = (n: number, d: number) => (Math.round(n * 10 ** d) / 10 ** d).toString();
+/** Human-readable finished (trim) size of a page with the raw box kept for technical detail. */
+export function trimText(pg: Page | undefined): string {
+  if (!pg) return "";
+  const t = pg.trim ?? pg.art;
+  const what = pg.trim ? "TrimBox" : pg.art ? "ArtBox" : "";
+  if (!t) return "No TrimBox or ArtBox: the finished size is not defined (MediaBox " + f(pg.media[2] - pg.media[0], 1) + " × " + f(pg.media[3] - pg.media[1], 1) + " pt).";
+  let w = t[2] - t[0], h = t[3] - t[1];
+  const rot = ((pg.rotate % 360) + 360) % 360;
+  if (rot === 90 || rot === 270) [w, h] = [h, w];
+  return `Finished size (${what}): ${f(w / 72, 3)} × ${f(h / 72, 3)} in · ${f((w / 72) * 25.4, 1)} × ${f((h / 72) * 25.4, 1)} mm · raw [${t.map((x) => f(x, 2)).join(" ")}] pt${rot ? ` · page rotated ${rot}°` : ""}`;
+}

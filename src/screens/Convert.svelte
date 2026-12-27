@@ -1,7 +1,9 @@
 <script lang="ts">
+  const r1 = (n: number) => Math.round(n * 10) / 10;
+  const r3 = (n: number) => Math.round(n * 1000) / 1000;
   import { api, pickPdfs, pickFolder, pickFile } from "../lib/api";
   import { app, configIssues, configWarnings, openPreflight, addPaths, ingest, removeItem, moveItem, selectItem, duplicateItem, useOwnSettings, useGlobalSettings, applyRecipe, setOptions, opts, clearAll, clearCompleted, pendingItems, startConvert, cancelAll, retry, isBusy, runItemPreflight, selected, setStandard, setColorMode, setPrinter, scheduleSave, toast, errText, refreshIcc, printer } from "../lib/state.svelte";
-  import { convertEdit, STANDARD_SIZES, fromInches, round } from "../lib/geometry";
+  import { convertEdit, STANDARD_SIZES, fromInches, toInches as toIn, round } from "../lib/geometry";
   import { bytes, standardLabel, readinessText } from "../lib/format";
   import type { Standard, ColorMode, IccCandidate, QualityInfo, Preset, Options, ImageClass, Units } from "../lib/types";
   import Preview from "../components/Preview.svelte";
@@ -227,6 +229,8 @@
             <select id="gcrop" bind:value={o.geometry.crop} onchange={scheduleSave}><option value="keep">Keep source</option><option value="trim">Set to TrimBox (visible change)</option><option value="bleed">Set to BleedBox (visible change)</option></select></div>
           {#if o.geometry.crop !== "keep"}<div class="row check"><label><input type="checkbox" bind:checked={o.geometry.authorizeVisibleChange} onchange={scheduleSave} /> I authorise changing what viewers display (CropBox)</label></div>{/if}
           <div class="row check"><label><input type="checkbox" bind:checked={o.geometry.removeArt} onchange={scheduleSave} /> Remove ArtBox</label></div>
+          {#if o.geometry.trimSize}<div class="hint" data-testid="geo-finished">Finished trim: {r3(toIn(o.geometry.trimSize[0], o.geometry.units))} × {r3(toIn(o.geometry.trimSize[1], o.geometry.units))} in · {r1(toIn(o.geometry.trimSize[0], o.geometry.units) * 25.4)} × {r1(toIn(o.geometry.trimSize[1], o.geometry.units) * 25.4)} mm{o.geometry.bleed ? ` · bleed L ${o.geometry.bleed[0]} B ${o.geometry.bleed[1]} R ${o.geometry.bleed[2]} T ${o.geometry.bleed[3]} ${o.geometry.units === "inches" ? "in" : o.geometry.units === "millimetres" ? "mm" : "pt"}` : ""}</div>{/if}
+          <div class="hint"><b>What each action does:</b> setting the TrimBox/BleedBox changes boundary metadata only; setting the CropBox changes what viewers show (visible change, needs your authorisation); neither scales content, and neither adds real bleed artwork.</div>
           <div class="hint">Boundary metadata only. Artwork is never scaled, cropped, moved or created, the MediaBox is not changed, and a BleedBox does not create bleed: where the page has less artwork beyond trim than requested the BleedBox is limited to the page and the report says so. Each page is verified against the intended geometry after conversion.</div>
         {/if}
       </details>
