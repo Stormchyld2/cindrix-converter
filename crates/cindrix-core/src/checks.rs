@@ -71,6 +71,15 @@ pub fn source_checks(src: &PdfInspection, o: &ConversionOptions, printer: Option
                 .tool("lopdf inspector"),
         );
     }
+    let unknown = unknown_unembedded(src);
+    if !unknown.is_empty() {
+        let names = unknown.iter().map(|f| f.name.clone()).collect::<Vec<_>>().join(", ");
+        v.push(if o.allow_font_substitution {
+            CheckResult::new("src.fonts_unknown", "Fonts without a known equivalent", S::Warning, "substitution acknowledged by the owner; each replaced font is listed in the report").measured(names).tool("lopdf inspector")
+        } else {
+            CheckResult::new("src.fonts_unknown", "Fonts without a known equivalent", S::Fail, "not embedded and no metric-compatible built-in equivalent: the engine would have to guess; the conversion will not start without your acknowledgement").measured(names).tool("lopdf inspector")
+        });
+    }
     let rgb: BTreeSet<_> = src.pages.iter().flat_map(|p| p.color_spaces.iter()).filter(|c| is_rgb_space(c)).cloned().collect();
     let spots: BTreeSet<_> = src.pages.iter().flat_map(|p| p.spot_names.iter()).cloned().collect();
     v.push(
@@ -157,6 +166,58 @@ pub fn parse_substitutions(stdout_and_err: &str) -> Vec<(String, String)> {
         }
     }
     v
+}
+
+/// Source fonts that are not embedded and have no metric-compatible built-in equivalent: the engine can only guess.
+pub fn unknown_unembedded(src: &PdfInspection) -> Vec<&FontInfo> {
+    src.fonts.iter().filter(|f| !f.embedded && !f.standard14).collect()
+}
+
+/// Per-font account of what happened to each source font (Package H).
+pub fn font_outcomes(src: &PdfInspection, out: &PdfInspection, subs: &[(String, String)]) -> Vec<crate::report::FontOutcome> {
+    src.fonts
+        .iter()
+        .map(|f| {
+            let n = norm_font(&f.name);
+            let in_out = out.fonts.iter().find(|g| norm_font(&g.name) == n && g.embedded);
+            let sub = subs.iter().find(|(a, _)| *a == n || *a == f.name).map(|(_, w)| w.clone());
+            let perm = f.embed_flags.map(crate::inspect::describe_embed_flags);
+            let restricted = f.embed_flags.is_some_and(|x| x & 0x0002 != 0 && x & 0x000C == 0);
+            let (outcome, note) = if f.embedded {
+                if restricted {
+                    ("prohibited", "The font's own licence flags forbid embedding. The converter keeps the program the source already contains but cannot confirm you hold the rights: check the font licence.".to_string())
+                } else if in_out.is_some() {
+                    ("retained", "Embedded in the source and embedded in the output.".to_string())
+                } else {
+                    ("missingInOutput", "Embedded in the source but no embedded font of this name exists in the output (text may have been converted to outlines or the font renamed). Check the text visually.".to_string())
+                }
+            } else if let Some(w) = &sub {
+                if f.standard14 {
+                    ("substituted", format!("Standard-14 face not embedded in the source; replaced by the metric-compatible outline from {w}. Letter shapes can differ slightly from the viewer's built-in face."))
+                } else {
+                    ("substituted", format!("NOT embedded in the source and no known equivalent: the engine used {w}. The original design is not preserved."))
+                }
+            } else if in_out.is_some() {
+                ("embeddedByEngine", "Not embedded in the source; the engine embedded an outline for this font name.".to_string())
+            } else {
+                ("couldNotEmbed", "Not embedded in the source and no outline could be embedded in the output.".to_string())
+            };
+            crate::report::FontOutcome {
+                name: f.name.clone(),
+                subtype: f.subtype.clone(),
+                pages: f.pages.clone(),
+                source_embedded: f.embedded,
+                source_subset: f.subset,
+                font_file: f.font_file.clone(),
+                outcome: outcome.into(),
+                output_name: in_out.map(|g| g.name.clone()),
+                output_subset: in_out.map(|g| g.subset),
+                substituted_with: sub,
+                embed_permission: perm,
+                note,
+            }
+        })
+        .collect()
 }
 
 const STD14_PREFIX: &[&str] = &["Helvetica", "Times", "Courier", "Symbol", "ZapfDingbats"];
@@ -356,10 +417,10 @@ pub fn output_checks(c: &OutputCtx) -> Vec<CheckResult> {
     for f in &src_nonemb {
         if let Some((_, with)) = c.substitutions.iter().find(|(n, _)| *n == norm_font(&f.name) || *n == f.name) {
             let metric_clone = STD14_PREFIX.iter().any(|p| f.name.starts_with(p)) && f.standard14;
-            if !metric_clone {
+            if !metric_clone && !o.allow_font_substitution {
                 hard = true;
             }
-            subs.push(format!("{} -> {} ({})", f.name, with, if metric_clone { "standard-14 face replaced by metric-compatible URW outline" } else { "NOT a known equivalent" }));
+            subs.push(format!("{} -> {} ({})", f.name, with, if metric_clone { "standard-14 face replaced by metric-compatible URW outline" } else if o.allow_font_substitution { "NOT a known equivalent: substitution acknowledged by the owner" } else { "NOT a known equivalent" }));
         }
     }
     v.push(if src_nonemb.is_empty() {
@@ -373,6 +434,12 @@ pub fn output_checks(c: &OutputCtx) -> Vec<CheckResult> {
             .evidence(subs)
             .tool("Ghostscript log + lopdf inspector")
     });
+
+    // embedding rights flagged by the font programs themselves
+    let restricted: Vec<String> = src.fonts.iter().filter(|f| f.embed_flags.is_some_and(|x| x & 0x0002 != 0 && x & 0x000C == 0)).map(|f| format!("{}: {}", f.name, f.embed_flags.map(crate::inspect::describe_embed_flags).unwrap_or_default())).collect();
+    if !restricted.is_empty() {
+        v.push(CheckResult::new("out.font_rights", "Font embedding permissions", S::Warning, "a font program's own flags forbid embedding; the converter cannot judge your licence").evidence(restricted).tool("lopdf inspector (OS/2 fsType)"));
+    }
 
     // transparency
     let out_tp: Vec<u32> = out.pages.iter().filter(|p| p.uses_transparency()).map(|p| p.index).collect();

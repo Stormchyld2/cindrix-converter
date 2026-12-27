@@ -261,6 +261,7 @@ fn fail_report(spec: &JobSpec, engine: &GsEngine, started: String, t0: Instant, 
         planned_corrections: vec![],
         applied_corrections: vec![],
         geometry_remaining: vec![],
+        fonts: vec![],
         gs_args: vec![],
         gs_exit_code: None,
         gs_stdout_tail: String::new(),
@@ -358,6 +359,19 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
     let geo_problems = geometry::plan_problems(&src.pages, o);
     if !geo_problems.is_empty() {
         return fail_report(spec, engine, started, t0, JobStatus::Failed, format!("The requested page geometry cannot be applied: {}", geo_problems.join(" ")), None);
+    }
+    let unknown_fonts = checks::unknown_unembedded(&src);
+    if !unknown_fonts.is_empty() && !o.allow_font_substitution {
+        let names = unknown_fonts.iter().map(|f| f.name.clone()).collect::<Vec<_>>().join(", ");
+        return fail_report(
+            spec,
+            engine,
+            started,
+            t0,
+            JobStatus::Failed,
+            format!("Not started: these fonts are not embedded in the source and have no known equivalent: {names}. The engine would have to guess a replacement. Acknowledge the substitution in the settings to proceed, or re-export the document with the fonts embedded."),
+            None,
+        );
     }
     let src_checks = checks::source_checks(&src, o, spec.printer.as_ref());
 
@@ -683,6 +697,7 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
     report.source_sha256_after = sha_after;
     report.source_unchanged = unchanged;
     report.output_checks = all_out.clone();
+    report.fonts = checks::font_outcomes(&src, &out_insp, &subs);
     report.geometry_remaining = diffs;
     report.ink = ink;
     report.visual_compare = cmp;

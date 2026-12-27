@@ -10,7 +10,7 @@ use cindrix_core::gs::{self, GsEngine};
 use cindrix_core::options::*;
 use cindrix_core::report::*;
 use cindrix_core::types::CheckStatus as S;
-use cindrix_core::{analysis, fixtures, icc, inspect};
+use cindrix_core::{analysis, checks, fixtures, icc, inspect};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::OnceLock;
@@ -359,11 +359,27 @@ fn a08_fonts_embedding_and_substitution_detection() {
     // strict PDF/X: the unknown FooBarSans face is silently replaced by Ghostscript -> reject
     let mut o = x_opts(OutputStandard::PdfX4);
     o.strict = true;
+    // H: without the owner's acknowledgement the conversion does not even start, and the preflight says why
+    let r = run(g, &job(&e, &input, o.clone()));
+    assert_eq!(r.status, JobStatus::Failed);
+    assert!(r.output_path.is_none() && r.status_reason.contains("FooBarSans") && r.status_reason.contains("Acknowledge"), "{}", r.status_reason);
+    assert!(r.gs_args.is_empty(), "Ghostscript must not be launched to discover this");
+    let pre = checks::source_checks(&src, &o, None);
+    assert!(pre.iter().any(|c| c.id == "src.fonts_unknown" && c.status == S::Fail && c.measured.as_deref() == Some("FooBarSans")));
+    assert!(cindrix_core::remedies::remedies(&pre, &o).iter().any(|r| r.title.contains("without a known equivalent")));
+    o.allow_font_substitution = true;
+    let pre = checks::source_checks(&src, &o, None);
+    assert!(pre.iter().any(|c| c.id == "src.fonts_unknown" && c.status == S::Warning));
     let r = run(g, &job(&e, &input, o.clone()));
     assert_eq!(r.status, JobStatus::Failed, "{}", r.status_reason);
     let sub = check(&r, "out.subst");
-    assert_eq!(sub.status, S::Fail, "{:?}", sub);
-    assert!(sub.evidence.iter().any(|x| x.contains("FooBarSans") && x.contains("NOT a known equivalent")));
+    assert!(sub.evidence.iter().any(|x| x.contains("FooBarSans") && x.contains("NOT a known equivalent")), "{:?}", sub);
+    // per-font account: standard-14 faces replaced by metric-compatible outlines, the unknown face substituted
+    let by = |n: &str| r.fonts.iter().find(|f| f.name == n).unwrap_or_else(|| panic!("{n} missing in {:?}", r.fonts));
+    assert_eq!(by("FooBarSans").outcome, "substituted");
+    assert!(by("FooBarSans").note.contains("no known equivalent"), "{:?}", by("FooBarSans"));
+    assert_eq!(by("Helvetica").outcome, "substituted");
+    assert!(by("Helvetica").note.contains("metric-compatible"));
     // standard-14 faces are embedded because AlwaysEmbed is set
     let out_fonts = &r.output_inspection.as_ref().unwrap().fonts;
     assert!(out_fonts.iter().all(|f| f.embedded), "{:?}", out_fonts);
@@ -379,6 +395,7 @@ fn a08_fonts_embedding_and_substitution_detection() {
     let embedded_in = PathBuf::from(r.output_path.unwrap());
     let r2 = run(g, &job(&e, &embedded_in, o));
     assert_eq!(check(&r2, "out.subst").status, S::Pass);
+    assert!(!r2.fonts.is_empty() && r2.fonts.iter().all(|f| f.outcome == "retained" && f.source_embedded), "{:?}", r2.fonts);
     assert_eq!(check(&r2, "out.fonts").status, S::Pass);
 }
 

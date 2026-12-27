@@ -192,6 +192,7 @@
         <label><input type="checkbox" bind:checked={o.subsetFonts} onchange={scheduleSave} disabled={!o.embedAllFonts} /> Subset</label></div>
       <div class="row check"><label><input type="checkbox" bind:checked={o.preserveTrimBleed} onchange={scheduleSave} /> Preserve Trim &amp; Bleed boxes</label>
         <input type="number" step="0.001" min="0" max="2" style="width:80px" bind:value={o.bleedInches} onchange={scheduleSave} aria-label="Bleed (in)" /> <span class="hint">in bleed</span></div>
+      <div class="row check"><label title="Without this, a file whose fonts are not embedded and have no known equivalent will not be converted."><input type="checkbox" data-testid="allow-font-subst" bind:checked={o.allowFontSubstitution} onchange={scheduleSave} /> Acknowledge font substitution when fonts are not embedded</label></div>
       <div class="row check"><label><input type="checkbox" bind:checked={o.reconstructMissingTrim} onchange={scheduleSave} /> Reconstruct missing TrimBox from bleed</label></div>
       <details class="geo" data-testid="geometry" open={o.geometry.enabled}>
         <summary>Page geometry {o.geometry.enabled ? "(on)" : "(off: source boxes preserved)"}</summary>

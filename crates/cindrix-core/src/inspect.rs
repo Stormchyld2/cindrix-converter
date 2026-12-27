@@ -71,6 +71,51 @@ pub struct FontInfo {
     pub subset: bool,
     pub standard14: bool,
     pub pages: Vec<u32>,
+    /// Format of the embedded font program (TrueType, OpenType/CFF, Type 1, CID CFF...). None when not embedded.
+    #[serde(default)]
+    pub font_file: Option<String>,
+    /// OS/2 fsType embedding flags of an embedded TrueType/OpenType program. None when the format has no such field
+    /// or the table is absent (typical for subsets): the licence is then unknown, not permitted.
+    #[serde(default)]
+    pub embed_flags: Option<u16>,
+}
+
+/// Human description of OS/2 fsType (Microsoft OpenType spec).
+pub fn describe_embed_flags(f: u16) -> String {
+    let base = if f & 0x0002 != 0 {
+        "restricted licence: embedding not permitted"
+    } else if f & 0x0004 != 0 {
+        "preview & print embedding only"
+    } else if f & 0x0008 != 0 {
+        "editable embedding"
+    } else {
+        "installable embedding"
+    };
+    let mut s = base.to_string();
+    if f & 0x0100 != 0 {
+        s.push_str("; no subsetting");
+    }
+    if f & 0x0200 != 0 {
+        s.push_str("; bitmap embedding only");
+    }
+    s
+}
+
+pub fn fs_type_of(sfnt: &[u8]) -> Option<u16> {
+    if sfnt.len() < 12 || !(sfnt.starts_with(&[0, 1, 0, 0]) || sfnt.starts_with(b"true") || sfnt.starts_with(b"OTTO")) {
+        return None;
+    }
+    let n = u16::from_be_bytes([sfnt[4], sfnt[5]]) as usize;
+    for i in 0..n {
+        let e = 12 + i * 16;
+        let rec = sfnt.get(e..e + 16)?;
+        if &rec[0..4] == b"OS/2" {
+            let off = u32::from_be_bytes([rec[8], rec[9], rec[10], rec[11]]) as usize;
+            let b = sfnt.get(off + 8..off + 10)?;
+            return Some(u16::from_be_bytes([b[0], b[1]]));
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -665,6 +710,15 @@ const STD14: &[&str] = &[
     "Helvetica-BoldOblique", "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic", "Symbol", "ZapfDingbats",
 ];
 
+trait IntoPair {
+    fn into_pair(self) -> (Option<String>, Option<u16>);
+}
+impl IntoPair for (String, Option<u16>) {
+    fn into_pair(self) -> (Option<String>, Option<u16>) {
+        (Some(self.0), self.1)
+    }
+}
+
 fn is_subset_name(n: &str) -> bool {
     n.len() > 7 && n.as_bytes()[6] == b'+' && n.as_bytes()[..6].iter().all(|c| c.is_ascii_uppercase())
 }
@@ -696,6 +750,24 @@ fn collect_fonts(ctx: &Ctx, res: &Dictionary, page: u32, fonts: &mut BTreeMap<St
                     base = n;
                 }
             }
+            let (font_file, embed_flags) = if subtype == "Type3" || !embedded {
+                (None, None)
+            } else if let Some(desc) = ctx.get(desc_holder, b"FontDescriptor").and_then(|o| ctx.dict_of(o)) {
+                let prog = |k: &[u8]| desc.get(k).ok().map(|o| ctx.deref(o)).and_then(|o| if let Object::Stream(st) = o { Some(st) } else { None });
+                if let Some(st) = prog(b"FontFile2") {
+                    ("TrueType".to_string(), st.decompressed_content().ok().and_then(|d| fs_type_of(&d))).into_pair()
+                } else if let Some(st) = prog(b"FontFile3") {
+                    let sub = ctx.get(&st.dict, b"Subtype").and_then(text_of).unwrap_or_default();
+                    let flags = if sub == "OpenType" { st.decompressed_content().ok().and_then(|d| fs_type_of(&d)) } else { None };
+                    (Some(if sub.is_empty() { "CFF".to_string() } else { sub }), flags)
+                } else if prog(b"FontFile").is_some() {
+                    (Some("Type 1".to_string()), None)
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            };
             let std14 = STD14.contains(&base.as_str()) && !embedded;
             let key = format!("{}|{}|{}", base, subtype, embedded);
             if let Some(i) = key_id {
@@ -715,6 +787,8 @@ fn collect_fonts(ctx: &Ctx, res: &Dictionary, page: u32, fonts: &mut BTreeMap<St
                 subset: is_subset_name(&base),
                 standard14: std14,
                 pages: vec![],
+                font_file,
+                embed_flags,
             });
             if !e.pages.contains(&page) {
                 e.pages.push(page);
@@ -988,4 +1062,35 @@ pub fn rewrite_boxes(src: &Path, dst: &Path, edits: &[BoxEdit]) -> Result<()> {
     use std::io::Write;
     f.flush().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::*;
+
+    fn sfnt(fs_type: u16, with_os2: bool) -> Vec<u8> {
+        let mut b = vec![0, 1, 0, 0, 0, if with_os2 { 1 } else { 0 }, 0, 0, 0, 0, 0, 0];
+        if with_os2 {
+            b.extend_from_slice(b"OS/2");
+            b.extend_from_slice(&[0; 4]);
+            b.extend_from_slice(&28u32.to_be_bytes()); // offset
+            b.extend_from_slice(&16u32.to_be_bytes());
+            let mut t = vec![0u8; 16];
+            t[8..10].copy_from_slice(&fs_type.to_be_bytes());
+            b.extend_from_slice(&t);
+        }
+        b
+    }
+
+    #[test]
+    fn reads_fs_type_and_describes_it() {
+        assert_eq!(fs_type_of(&sfnt(0, true)), Some(0));
+        assert_eq!(fs_type_of(&sfnt(2, true)), Some(2));
+        assert_eq!(fs_type_of(&sfnt(0x0104, true)), Some(0x0104));
+        assert_eq!(fs_type_of(&sfnt(0, false)), None, "no OS/2 table = unknown, not permitted");
+        assert_eq!(fs_type_of(b"not a font at all"), None);
+        assert!(describe_embed_flags(0).contains("installable"));
+        assert!(describe_embed_flags(2).contains("not permitted"));
+        assert!(describe_embed_flags(0x0104).contains("preview & print") && describe_embed_flags(0x0104).contains("no subsetting"));
+    }
 }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FontTable from "./FontTable.svelte";
   import { api, saveAs } from "../lib/api";
   import { app, toast, errText } from "../lib/state.svelte";
   import type { Report } from "../lib/types";
@@ -40,6 +41,7 @@
         {#if report.geometryRepairs.length}<div class="card"><h4>Trim/bleed box restoration</h4><ul>{#each report.geometryRepairs as r}<li class="mono">{r}</li>{/each}</ul></div>{/if}
         {#if report.geometryRemaining.length}<div class="card"><h4 class="err">Remaining box differences</h4>
           <table><tbody>{#each report.geometryRemaining as d}<tr><td>p{d.page}</td><td>{d.name}</td><td class="mono">{fmtBox(d.expected)} → {fmtBox(d.actual)}</td></tr>{/each}</tbody></table></div>{/if}
+        {#if report.fonts?.length}<div class="card"><h4>Fonts</h4><FontTable fonts={report.fonts} /></div>{/if}
         <div class="card"><h4>Source checks</h4><ChecksList checks={report.sourceChecks} /></div>
         <div class="card"><h4>Output checks</h4><ChecksList checks={report.outputChecks} /></div>
         {#if report.ink}<div class="card"><h4>Ink coverage ({report.ink.method})</h4>Max {report.ink.maxTac.toFixed(0)}% on page {report.ink.maxTacPage}{#if report.ink.limit} · limit {report.ink.limit}% · pages over: {report.ink.pagesOverLimit.join(", ") || "none"}{/if}</div>{/if}

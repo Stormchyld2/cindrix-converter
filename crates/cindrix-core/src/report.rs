@@ -29,6 +29,24 @@ pub fn page_ranges(pages: &[u32]) -> String {
 /// ranges while the complete per-page detail is kept.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FontOutcome {
+    pub name: String,
+    pub subtype: String,
+    pub pages: Vec<u32>,
+    pub source_embedded: bool,
+    pub source_subset: bool,
+    pub font_file: Option<String>,
+    /// retained | embeddedByEngine | substituted | couldNotEmbed | prohibited | missingInOutput
+    pub outcome: String,
+    pub output_name: Option<String>,
+    pub output_subset: Option<bool>,
+    pub substituted_with: Option<String>,
+    pub embed_permission: Option<String>,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppliedCorrection {
     /// `trimReconstructed` (box did not exist in the source), `boxRestored` (an existing source box Ghostscript dropped was put back),
     /// `artBoxRemoved`, `colorConverted`.
@@ -118,6 +136,9 @@ pub struct ConversionReport {
     #[serde(default)]
     pub applied_corrections: Vec<AppliedCorrection>,
     pub geometry_remaining: Vec<BoxDiff>,
+    /// Per-font account: embedded in the source and retained, embedded by the engine, substituted, could not be embedded, prohibited.
+    #[serde(default)]
+    pub fonts: Vec<FontOutcome>,
     pub gs_args: Vec<String>,
     pub gs_exit_code: Option<i32>,
     pub gs_stdout_tail: String,

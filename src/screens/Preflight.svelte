@@ -52,8 +52,8 @@
         {#each i.pages as p}<tr><td>{p.index}</td><td class="mono">{fmtBox(p.media)}</td><td class="mono">{fmtBox(p.trim)}</td><td class="mono">{fmtBox(p.bleed)}</td><td>{p.rotate}</td><td>{[...p.transparencyReasons, ...p.annotSubtypes.map((a) => "annot:" + a), ...p.unscanned].join(", ")}</td></tr>{/each}
       </tbody></table>
     {:else if tab === "fonts"}
-      <table><thead><tr><th>Font</th><th>Type</th><th>Embedded</th><th>Subset</th><th>Pages</th></tr></thead><tbody>
-        {#each i.fonts as f}<tr><td>{f.name}</td><td>{f.subtype}</td><td class={f.embedded ? "" : "err"}>{f.embedded ? "yes" : f.standard14 ? "no (standard 14)" : "NO"}</td><td>{f.subset ? "yes" : "no"}</td><td>{f.pages.slice(0, 12).join(", ")}{f.pages.length > 12 ? "…" : ""}</td></tr>{/each}
+      <table><thead><tr><th>Font</th><th>Type</th><th>Embedded</th><th>Subset</th><th>Program / permission</th><th>Pages</th></tr></thead><tbody>
+        {#each i.fonts as f}<tr><td>{f.name}</td><td>{f.subtype}</td><td class={f.embedded ? "" : "err"}>{f.embedded ? "yes" : f.standard14 ? "no (standard 14)" : "NO"}</td><td>{f.subset ? "yes" : "no"}</td><td>{f.fontFile ?? "–"}{f.embedFlags != null ? ` · flags ${f.embedFlags}` : ""}</td><td>{f.pages.slice(0, 12).join(", ")}{f.pages.length > 12 ? "…" : ""}</td></tr>{/each}
       </tbody></table>
     {:else if tab === "images"}
       <table><thead><tr><th>Page</th><th>Image</th><th>Pixels</th><th>Colour space</th><th>Filter</th><th>Effective ppi</th></tr></thead><tbody>

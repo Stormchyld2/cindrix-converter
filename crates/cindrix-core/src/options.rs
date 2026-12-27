@@ -272,6 +272,10 @@ pub struct ConversionOptions {
     pub allow_unverified_output: bool,
     pub max_effective_ppi_warn: u32,
     pub min_effective_ppi_warn: u32,
+    /// Owner acknowledgement that a font which is not embedded in the source and has no known equivalent may be
+    /// replaced by the engine. Without it such a conversion does not start (no silent substitution).
+    #[serde(default)]
+    pub allow_font_substitution: bool,
     /// Owner-specified page geometry (Package E). Disabled by default: source boxes are preserved.
     #[serde(default)]
     pub geometry: GeometryEdit,
@@ -306,6 +310,7 @@ impl Default for ConversionOptions {
             allow_unverified_output: false,
             max_effective_ppi_warn: 0,
             min_effective_ppi_warn: 150,
+            allow_font_substitution: false,
             geometry: GeometryEdit::default(),
         }
     }

@@ -92,6 +92,7 @@ export interface Options {
   preserveTrimBleed: boolean;
   bleedInches: number;
   reconstructMissingTrim: boolean;
+  allowFontSubstitution: boolean;
   geometry: GeometryEdit;
   strict: boolean;
   allowUnverifiedOutput: boolean;
@@ -242,6 +243,22 @@ export interface FontInfo {
   subset: boolean;
   standard14: boolean;
   pages: number[];
+  fontFile?: string | null;
+  embedFlags?: number | null;
+}
+export interface FontOutcome {
+  name: string;
+  subtype: string;
+  pages: number[];
+  sourceEmbedded: boolean;
+  sourceSubset: boolean;
+  fontFile: string | null;
+  outcome: "retained" | "embeddedByEngine" | "substituted" | "couldNotEmbed" | "prohibited" | "missingInOutput";
+  outputName: string | null;
+  outputSubset: boolean | null;
+  substitutedWith: string | null;
+  embedPermission: string | null;
+  note: string;
 }
 export interface ImageInfo {
   page: number;
@@ -365,6 +382,7 @@ export interface Report {
   geometryRepairs: string[];
   plannedCorrections: Remedy[];
   appliedCorrections: AppliedCorrection[];
+  fonts: FontOutcome[];
   validator: ValidatorResult | null;
   geometryRemaining: BoxDiff[];
   gsArgs: string[];

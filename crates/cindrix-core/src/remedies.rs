@@ -72,6 +72,9 @@ pub fn remedies(checks: &[CheckResult], o: &ConversionOptions) -> Vec<Remedy> {
                         set("reconstructMissingTrim", serde_json::json!(true), "Reconstruct TrimBox from bleed offset"), true);
                 }
             }
+            "src.fonts_unknown" => push(RemedyCategory::OwnerSetting, "Fonts not embedded and without a known equivalent",
+                "Without your acknowledgement the conversion will not start, because the engine would have to guess a replacement font. You can acknowledge the substitution (the report then lists each replaced font), or re-export the document with the fonts embedded, which is the correct fix.",
+                if o.allow_font_substitution { None } else { set("allowFontSubstitution", serde_json::json!(true), "Acknowledge font substitution") }, false),
             "src.fonts" => push(RemedyCategory::SourceFix, "Fonts not embedded in the source",
                 "The engine cannot embed a font it does not have; it substitutes a different font, which can change letter shapes and line breaks. Re-export the document with fonts embedded (or supply the authorised font files to the layout application). Substitution never happens silently: it is reported per font.",
                 None, false),
