@@ -23,8 +23,9 @@ Investigated: licence, runtime, portability, size and testability.
   installer and command-line distribution). A portable package would have to carry its own Java runtime (a trimmed
   OpenJDK build would add tens of megabytes) because the application must not depend on what is installed on the
   owner's machine.
-* **Licence.** veraPDF publishes itself as open source under a dual GPL-3.0-or-later / MPL-2.0-or-later licence. The
-  licence text that ships inside the exact installer used here was not read during this investigation, and an OpenJDK
+* **Licence.** veraPDF is published as open source, but the exact licence terms were NOT verified in this phase: an
+  earlier note recorded Apache-2.0 / MPL-2.0 and the project's public description is a GPLv3+ / MPLv2+ dual licence.
+  The licence text inside the exact installer must be read before any redistribution. An OpenJDK
   runtime brings its own licence conditions (GPL-2.0 with the Classpath Exception). Shipping both would need a reviewed
   third-party notice and source-availability statement. That review has not been done, and it is the owner's decision
   because it adds obligations to every build.
