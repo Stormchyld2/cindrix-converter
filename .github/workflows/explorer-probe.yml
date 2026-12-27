@@ -1,0 +1,54 @@
+name: explorer-probe
+
+# Diagnostic only: how can a test observe which file Explorer selected? Runs on pushes that touch this file.
+on:
+  push:
+    paths: [".github/workflows/explorer-probe.yml"]
+    branches: [feature/**]
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Probe Explorer selection
+        shell: pwsh
+        run: |
+          $dir = "C:\Temp\probe ü dir"; New-Item -ItemType Directory -Force $dir | Out-Null
+          "a" | Set-Content "$dir\aaa.pdf"; "b" | Set-Content "$dir\zzz (2).pdf"; "c" | Set-Content "$dir\mmm.pdf"
+          Add-Type -TypeDefinition @"
+          using System; using System.Runtime.InteropServices;
+          public static class Sh {
+            [DllImport("shell32.dll", CharSet=CharSet.Unicode)] public static extern int SHParseDisplayName(string n, IntPtr b, out IntPtr pidl, uint attr, out uint outAttr);
+            [DllImport("shell32.dll")] public static extern int SHOpenFolderAndSelectItems(IntPtr folder, uint cidl, IntPtr[] apidl, uint flags);
+            [DllImport("ole32.dll")] public static extern int CoInitializeEx(IntPtr r, uint f);
+            [DllImport("shell32.dll")] public static extern void ILFree(IntPtr p);
+          }
+          "@
+          function Report($label) {
+            $shell = New-Object -ComObject Shell.Application
+            foreach ($w in @($shell.Windows())) {
+              try {
+                $loc = $w.Document.Folder.Self.Path
+                $si = $w.Document.SelectedItems(); $names = @(); for ($k=0; $k -lt $si.Count; $k++) { $names += $si.Item($k).Name }
+                "$label window '$loc' selected count=$($si.Count) names=[$($names -join ', ')] focused='$($w.Document.FocusedItem.Name)'"
+              } catch { "$label window error: $($_.Exception.Message)" }
+            }
+          }
+          "--- shell processes"; Get-Process explorer -ErrorAction SilentlyContinue | Select-Object Id, SessionId | Format-Table | Out-String
+          # A: explorer.exe /select with a raw quoted argument
+          $psi = New-Object System.Diagnostics.ProcessStartInfo "explorer.exe"
+          $psi.Arguments = "/select,`"$dir\mmm.pdf`""; $psi.UseShellExecute = $false
+          [System.Diagnostics.Process]::Start($psi) | Out-Null
+          Start-Sleep -Seconds 6; Report "A(/select)"
+          Get-Process explorer | Where-Object { $_.MainWindowTitle } | ForEach-Object { "A explorer window title: $($_.MainWindowTitle)" }
+          # B: SHOpenFolderAndSelectItems
+          [Sh]::CoInitializeEx([IntPtr]::Zero, 2) | Out-Null
+          $p = [IntPtr]::Zero; $o = 0
+          $hr = [Sh]::SHParseDisplayName("$dir\zzz (2).pdf", [IntPtr]::Zero, [ref]$p, 0, [ref]$o)
+          "parse hr=$hr"
+          $hr2 = [Sh]::SHOpenFolderAndSelectItems($p, 0, $null, 0)
+          "open-and-select hr=$hr2"
+          Start-Sleep -Seconds 6; Report "B(SHOpenFolderAndSelectItems)"
