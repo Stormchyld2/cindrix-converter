@@ -14,6 +14,7 @@ pub mod remedies;
 pub mod inspect;
 pub mod options;
 pub mod presets;
+pub mod quality;
 pub mod raster;
 pub mod report;
 pub mod storage;

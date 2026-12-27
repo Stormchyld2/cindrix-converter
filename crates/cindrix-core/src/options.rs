@@ -96,13 +96,19 @@ impl RenderingIntent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum CompressionPreset {
-    /// Flate only, no downsampling, no lossy recompression.
-    Lossless,
-    /// 300 ppi colour/gray above 450 ppi, 1200 ppi mono, high-quality JPEG.
+    /// No downsampling, lossless re-encoding of images (see `quality.rs`).
+    #[serde(alias = "lossless")]
+    MaximumQuality,
+    /// 300 ppi above 450 ppi, JPEG sources stay JPEG, high-quality re-encode (the former "Balanced").
     #[default]
+    PrintQuality,
+    /// 200 ppi.
     Balanced,
-    /// 150 ppi screen-ish, medium JPEG. Not for print.
-    Small,
+    /// 150 ppi for on-screen reading.
+    DigitalPublication,
+    /// 100 ppi screen proof; not for print.
+    #[serde(alias = "small")]
+    ScreenProof,
     Custom,
 }
 
@@ -149,40 +155,13 @@ pub struct Compression {
 
 impl Compression {
     pub fn for_preset(p: CompressionPreset) -> Compression {
-        let class = |down: bool, res: u32, codec: ImageCodec, q: f32| ImageClass {
-            downsample: down,
-            resolution: res,
-            threshold: 1.5,
-            method: Downsample::Bicubic,
-            codec,
-            qfactor: q,
-        };
-        match p {
-            CompressionPreset::Lossless => Compression {
-                preset: p,
-                color: class(false, 300, ImageCodec::Flate, 0.15),
-                gray: class(false, 300, ImageCodec::Flate, 0.15),
-                mono: class(false, 1200, ImageCodec::Flate, 0.15),
-            },
-            CompressionPreset::Balanced | CompressionPreset::Custom => Compression {
-                preset: p,
-                color: class(true, 300, ImageCodec::Auto, 0.15),
-                gray: class(true, 300, ImageCodec::Auto, 0.15),
-                mono: class(true, 1200, ImageCodec::Flate, 0.15),
-            },
-            CompressionPreset::Small => Compression {
-                preset: p,
-                color: class(true, 150, ImageCodec::Jpeg, 0.4),
-                gray: class(true, 150, ImageCodec::Jpeg, 0.4),
-                mono: class(true, 600, ImageCodec::Flate, 0.4),
-            },
-        }
+        crate::quality::profile(p).compression
     }
 }
 
 impl Default for Compression {
     fn default() -> Self {
-        Self::for_preset(CompressionPreset::Balanced)
+        Self::for_preset(CompressionPreset::PrintQuality)
     }
 }
 

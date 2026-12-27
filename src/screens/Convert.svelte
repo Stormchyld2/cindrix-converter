@@ -1,8 +1,8 @@
 <script lang="ts">
   import { api, pickPdfs, pickFolder, pickFile } from "../lib/api";
   import { app, configIssues, configWarnings, openPreflight, addPaths, ingest, removeItem, moveItem, clearAll, clearCompleted, pendingItems, startConvert, cancelAll, retry, isBusy, runItemPreflight, selected, setStandard, setColorMode, setPrinter, scheduleSave, toast, errText, refreshIcc, printer } from "../lib/state.svelte";
-  import { bytes, standardLabel, compressionFor, readinessText } from "../lib/format";
-  import type { Standard, ColorMode, IccCandidate } from "../lib/types";
+  import { bytes, standardLabel, readinessText } from "../lib/format";
+  import type { Standard, ColorMode, IccCandidate, QualityInfo, Preset, Options, ImageClass } from "../lib/types";
   import Preview from "../components/Preview.svelte";
   import ChecksList from "../components/ChecksList.svelte";
   import CompressionModal from "../components/CompressionModal.svelte";
@@ -64,10 +64,13 @@
     o.icc = app.icc.find((p) => p.sha256 === v) ?? null;
     scheduleSave();
   }
-  function chooseComp(e: Event) {
-    const v = (e.target as HTMLSelectElement).value as "lossless" | "balanced" | "small" | "custom";
+  let quality = $state<QualityInfo | null>(null);
+  $effect(() => { if (!quality) api.qualityPresets().then((q) => (quality = q)).catch(() => {}); });
+  const qprof = $derived(quality?.profiles.find((p) => p.id === o.compression.preset));
+  async function chooseComp(e: Event) {
+    const v = (e.target as HTMLSelectElement).value as Preset;
     if (v === "custom") { showComp = true; return; }
-    o.compression = compressionFor(v); scheduleSave();
+    try { app.settings!.options = await api.applyQuality($state.snapshot(o) as Options, v); scheduleSave(); } catch (x) { toast("error", errText(x)); }
   }
   async function convert() {
     if (s.collision === "overwrite") { confirmOverwrite = true; return; }
@@ -170,10 +173,20 @@
           </select></div>
         <div class="hint" style="margin:-4px 0 8px 138px">Grayscale content under a CMYK/RGB printing condition: the content stays DeviceGray, the embedded output intent is the profile chosen here.</div>
       {/if}
-      <div class="row"><label for="comp">Compression</label>
-        <select id="comp" value={o.compression.preset} onchange={chooseComp}>
-          <option value="lossless">Lossless (no downsampling)</option><option value="balanced">Balanced (Print Quality)</option><option value="small">Small file</option><option value="custom">Custom…</option>
+      <div class="row"><label for="comp">Quality</label>
+        <select id="comp" data-testid="quality" value={o.compression.preset} onchange={chooseComp}>
+          {#each quality?.profiles ?? [] as q}<option value={q.id}>{q.name}{q.id === "custom" ? "…" : ""}</option>{/each}
         </select><button class="icon" aria-label="Compression options" onclick={() => (showComp = true)}>⚙</button></div>
+      {#if qprof}<details class="qdetail"><summary class="hint">{qprof.summary}</summary>
+        <table><thead><tr><th></th><th>Resolution</th><th>Downsample above</th><th>Method</th><th>Compression</th></tr></thead><tbody>
+          {#each ([["Colour", o.compression.color], ["Gray", o.compression.gray], ["Monochrome", o.compression.mono]] as [string, ImageClass][]) as [n, k]}
+            <tr><td>{n}</td><td>{k.downsample ? `${k.resolution} ppi` : "not downsampled"}</td><td>{k.downsample ? `${Math.round(k.resolution * k.threshold)} ppi` : "–"}</td><td>{k.downsample ? k.method : "–"}</td>
+              <td>{n === "Monochrome" ? "Flate" : k.codec === "auto" ? `Auto (JPEG stays JPEG), JPEG QFactor ${k.qfactor}` : k.codec === "jpeg" ? `JPEG QFactor ${k.qfactor}` : "Flate (lossless)"}</td></tr>{/each}
+        </tbody></table>
+        <div class="hint">Fonts: {o.embedAllFonts ? "all embedded" : "not forced"}{o.subsetFonts ? ", subset" : ", full fonts"} · Transparency flatten resolution {o.flattenDpi} ppi when needed. {qprof.transparency}</div>
+        {#each qprof.notes as n}<div class="hint">• {n}</div>{/each}
+        {#each quality?.limitations ?? [] as n}<div class="hint">• {n}</div>{/each}</details>{/if}
+
       <div class="row check"><label><input type="checkbox" bind:checked={o.embedAllFonts} onchange={scheduleSave} /> Embed All Fonts</label>
         <label><input type="checkbox" bind:checked={o.subsetFonts} onchange={scheduleSave} disabled={!o.embedAllFonts} /> Subset</label></div>
       <div class="row check"><label><input type="checkbox" bind:checked={o.preserveTrimBleed} onchange={scheduleSave} /> Preserve Trim &amp; Bleed boxes</label>

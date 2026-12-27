@@ -139,6 +139,25 @@ fn refreshed(st: &AppState, mut o: ConversionOptions) -> ConversionOptions {
     o
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QualityInfo {
+    profiles: Vec<cindrix_core::quality::QualityProfile>,
+    limitations: Vec<&'static str>,
+}
+
+#[tauri::command]
+fn quality_presets() -> QualityInfo {
+    QualityInfo { profiles: cindrix_core::quality::all(), limitations: cindrix_core::quality::LIMITATIONS.to_vec() }
+}
+
+#[tauri::command]
+fn apply_quality(options: ConversionOptions, preset: cindrix_core::options::CompressionPreset) -> ConversionOptions {
+    let mut o = options;
+    cindrix_core::quality::apply(&mut o, preset);
+    o
+}
+
 #[tauri::command]
 fn icc_bundle_report(st: State<AppState>) -> cindrix_core::iccbundle::SyncReport {
     st.icc_sync.lock().unwrap().clone()
@@ -163,6 +182,7 @@ fn get_settings(st: State<AppState>) -> SettingsBundle {
     let l = st.store.load::<AppSettings>("settings.json", SETTINGS_SCHEMA);
     let mut v = l.value;
     v.options = refreshed(&st, v.options);
+    v.options.compression.preset = cindrix_core::quality::detect(&v.options.compression);
     SettingsBundle { settings: v, warning: l.warning, startup_warnings: st.data_warnings.lock().unwrap().clone() }
 }
 
@@ -901,6 +921,8 @@ pub fn run() {
             import_preset,
             icc_list,
             icc_bundle_report,
+            quality_presets,
+            apply_quality,
             icc_candidates,
             icc_import,
             icc_remove,

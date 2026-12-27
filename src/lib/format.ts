@@ -52,9 +52,3 @@ export function baseName(p: string): string {
 
 import type { Compression, ImageClass } from "./types";
 /** Mirror of Compression::for_preset in cindrix-core (kept in sync by a unit test). */
-export function compressionFor(p: "lossless" | "balanced" | "small"): Compression {
-  const c = (down: boolean, res: number, codec: ImageClass["codec"], q: number): ImageClass => ({ downsample: down, resolution: res, threshold: 1.5, method: "bicubic", codec, qfactor: q });
-  if (p === "lossless") return { preset: p, color: c(false, 300, "flate", 0.15), gray: c(false, 300, "flate", 0.15), mono: c(false, 1200, "flate", 0.15) };
-  if (p === "small") return { preset: p, color: c(true, 150, "jpeg", 0.4), gray: c(true, 150, "jpeg", 0.4), mono: c(true, 600, "flate", 0.4) };
-  return { preset: p, color: c(true, 300, "auto", 0.15), gray: c(true, 300, "auto", 0.15), mono: c(true, 1200, "flate", 0.15) };
-}

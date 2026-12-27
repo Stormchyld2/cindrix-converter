@@ -116,3 +116,5 @@ pre { background: #0a0d13; border: 1px solid var(--line); padding: 8px; overflow
 
 .warnline { color: #f1d58c; font-size: 12px; margin: 4px 0; }
 .note { padding: 6px 8px; border-radius: 5px; border: 1px solid var(--warn); color: #f1d58c; background: #3a311a; font-size: 12px; margin-bottom: 8px; }
+
+.qdetail { margin: -4px 0 10px; } .qdetail table { margin: 6px 0; }

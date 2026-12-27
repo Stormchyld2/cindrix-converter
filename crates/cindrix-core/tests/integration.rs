@@ -393,7 +393,7 @@ fn a09_images_downsample_and_never_upsample() {
     let o = ConversionOptions {
         standard: OutputStandard::Pdf,
         color_mode: ColorMode::Preserve,
-        compression: Compression::for_preset(CompressionPreset::Balanced),
+        compression: Compression::for_preset(CompressionPreset::PrintQuality),
         ..Default::default()
     };
     let r = run(g, &job(&e, &input, o));
@@ -407,7 +407,7 @@ fn a09_images_downsample_and_never_upsample() {
     assert!((o_ppi[3] - 1200.0).abs() < 1.0, "{:?} mono below its 1800 threshold stays", o_ppi);
     assert_eq!(check(&r, "out.ppi").status, S::Pass, "{:?}", check(&r, "out.ppi"));
     // lossless preset keeps 600
-    let o = ConversionOptions { standard: OutputStandard::Pdf, color_mode: ColorMode::Preserve, compression: Compression::for_preset(CompressionPreset::Lossless), ..Default::default() };
+    let o = ConversionOptions { standard: OutputStandard::Pdf, color_mode: ColorMode::Preserve, compression: Compression::for_preset(CompressionPreset::MaximumQuality), ..Default::default() };
     let r = run(g, &job(&e, &input, o));
     let out = r.output_inspection.as_ref().unwrap();
     assert!((out.images[0].ppi_x.unwrap() - 600.0).abs() < 1.0);
@@ -994,4 +994,36 @@ fn c05_gray_content_under_a_cmyk_or_rgb_output_intent() {
     assert!(bad.validate().iter().any(|c| c.field == "outputIntentIcc"));
     let bad = ConversionOptions { standard: OutputStandard::PdfX1a, color_mode: ColorMode::Gray, icc: Some(gray), output_intent_icc: Some(named("srgb-icc2014")), preserve_transparency: false, ..Default::default() };
     assert!(bad.validate().iter().any(|c| c.field == "outputIntentIcc"));
+}
+
+#[test]
+fn f_every_quality_preset_produces_the_resolutions_it_states() {
+    use cindrix_core::options::CompressionPreset as P;
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("images.pdf");
+    let expect = |down: bool, target: u32, thr: f32, src: f64| if down && src > f64::from(target) * f64::from(thr) { f64::from(target) } else { src };
+    for p in [P::MaximumQuality, P::PrintQuality, P::Balanced, P::DigitalPublication, P::ScreenProof] {
+        let q = cindrix_core::quality::profile(p);
+        let mut o = ConversionOptions { standard: OutputStandard::Pdf, color_mode: ColorMode::Preserve, ..Default::default() };
+        cindrix_core::quality::apply(&mut o, p);
+        assert_eq!(o.compression.preset, p);
+        assert!(o.validate().is_empty(), "{:?}: {:?}", p, o.validate());
+        let r = run(g, &job(&e, &input, o));
+        assert!(r.output_path.is_some(), "{}: {}", q.name, r.status_reason);
+        let got: Vec<f64> = r.output_inspection.as_ref().unwrap().images.iter().map(|i| i.ppi_x.unwrap()).collect();
+        let c = &q.compression;
+        let want = [
+            expect(c.color.downsample, c.color.resolution, c.color.threshold, 600.0),
+            72.0, // never upsampled
+            expect(c.gray.downsample, c.gray.resolution, c.gray.threshold, 300.0),
+            expect(c.mono.downsample, c.mono.resolution, c.mono.threshold, 1200.0),
+            72.0,
+        ];
+        for (i, (g_, w)) in got.iter().zip(want.iter()).enumerate() {
+            assert!((g_ - w).abs() <= w * 0.05 + 1.0, "{}: image {i} is {g_} ppi, preset states {w}: all {got:?}", q.name);
+        }
+        // fonts and subsetting follow the preset
+        assert!(r.options.embed_all_fonts && r.options.subset_fonts == q.subset_fonts);
+    }
 }

@@ -3,7 +3,19 @@
 export type Standard = "pdf" | "pdfX1a" | "pdfX3" | "pdfX4" | "pdfA1b" | "pdfA2b" | "pdfA3b";
 export type ColorMode = "preserve" | "cmyk" | "rgb" | "gray";
 export type Intent = "perceptual" | "relativeColorimetric" | "saturation" | "absoluteColorimetric";
-export type Preset = "lossless" | "balanced" | "small" | "custom";
+export type Preset = "maximumQuality" | "printQuality" | "balanced" | "digitalPublication" | "screenProof" | "custom";
+export interface QualityProfile {
+  id: Preset;
+  name: string;
+  summary: string;
+  compression: Compression;
+  embedAllFonts: boolean;
+  subsetFonts: boolean;
+  flattenDpi: number;
+  transparency: string;
+  notes: string[];
+}
+export interface QualityInfo { profiles: QualityProfile[]; limitations: string[] }
 export type CheckStatus = "pass" | "fail" | "warning" | "notApplicable" | "cannotVerify";
 export type JobStatus = "succeeded" | "succeededWithWarnings" | "failed" | "canceled";
 export type Readiness = "notReady" | "unverified" | "verified";
