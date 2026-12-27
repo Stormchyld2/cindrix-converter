@@ -1,4 +1,5 @@
 <script lang="ts">
+  import InkSummary from "./InkSummary.svelte";
   import { app, runItemPreflight, preflightStale, settingsKey, scheduleSave, openPreflight, toast, type QueueItem } from "../lib/state.svelte";
   import type { Remedy, RemedyCategory } from "../lib/types";
   import { readinessText } from "../lib/format";
@@ -58,6 +59,7 @@
     {#if live}
       {#if stale}<div class="note warn">Settings changed after this check. The findings may no longer apply: re-run the check.</div>{/if}
       <div class:dim={stale}><ChecksList checks={live.checks} compact /></div>
+      {#if live.ink}<details open><summary class="hint">Ink coverage</summary><InkSummary ink={live.ink} path={item.path} gotoPage={(p) => (app.lightboxBack = { page: p, view: "original" })} /></details>{/if}
     {/if}
   </details>
 

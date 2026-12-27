@@ -304,9 +304,12 @@ async function scOverlay(spec: Spec, rec: Rec) {
   const nextBtn = () => q<HTMLButtonElement>('[aria-label="Next page"]')!;
   const prevBtn = () => q<HTMLButtonElement>('[aria-label="Previous page"]')!;
   while (!prevBtn().disabled) prevBtn().click(), await sleep(30);
+  let prevSrc = "";
   for (let p = 1; p <= 6; p++) {
     if (pages.includes(p)) {
-      await until(() => { const i = q<HTMLImageElement>(".preview img"); return !!i && i.complete && i.naturalWidth > 0 && !!q(".preview .ov.trim"); }, 30000, "page " + p).catch(() => {});
+      // the image must be the NEW page's render, not the previous page still on screen
+      await until(() => { const i = q<HTMLImageElement>(".preview img"); return !!i && i.complete && i.naturalWidth > 0 && i.src !== prevSrc && !!q(".preview .ov.trim"); }, 30000, "page " + p).catch(() => {});
+      prevSrc = q<HTMLImageElement>(".preview img")?.src ?? prevSrc;
       await sleep(250);
       const img = q<HTMLImageElement>(".preview img")!;
       const c = document.createElement("canvas");

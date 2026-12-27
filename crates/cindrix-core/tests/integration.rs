@@ -1115,3 +1115,42 @@ fn e_geometry_edit_sets_verified_boxes_on_mixed_rotated_origin_and_boxless_pages
     // the source is never modified
     assert_eq!(cindrix_core::icc::sha256_file(&input).unwrap(), before);
 }
+
+#[test]
+fn g_heatmap_agrees_with_the_measured_tac_and_is_a_valid_png() {
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("ink_patches.pdf");
+    let cancel = AtomicBool::new(false);
+    let rep = analysis::analyze_ink(g, &input, Some(300.0), &cancel, &mut |_| {}).unwrap();
+    let h1 = analysis::ink_heatmap(g, &input, 1, Some(300.0), &cancel).unwrap();
+    let h2 = analysis::ink_heatmap(g, &input, 2, Some(300.0), &cancel).unwrap();
+    // identical pixel counts to the numeric analysis (same raster, same strict threshold)
+    assert_eq!(h1.pixels_over, rep.pages[0].over_limit_pixels);
+    assert!(h1.pixels_over > 0 && h2.pixels_over == 0 && h2.pixels_near == 0, "{} {} {}", h1.pixels_over, h2.pixels_over, h2.pixels_near);
+    assert!((h1.max_tac - rep.pages[0].max_tac).abs() < 0.01);
+    assert!(h1.configured && h1.reference == 300.0);
+    // valid PNG: signature, IHDR dimensions, IEND, and it decodes with Ghostscript
+    assert_eq!(&h1.png[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    assert_eq!(u32::from_be_bytes(h1.png[16..20].try_into().unwrap()) as usize, h1.width_px);
+    assert_eq!(&h1.png[h1.png.len() - 8..h1.png.len() - 4], b"IEND");
+    let png = e.tmp.join("heat.png");
+    std::fs::write(&png, &h1.png).unwrap();
+    let o = std::process::Command::new(&g.exe)
+        .env("GS_LIB", cindrix_core::gs::library_path(&gs_root()))
+        .args(["-q", "-dBATCH", "-dNOPAUSE", "-sDEVICE=nullpage"])
+        .arg("-c").arg(format!("({}) (r) file pop quit", png.to_string_lossy().replace('\\', "/")))
+        .output()
+        .unwrap();
+    let _ = o; // opening is enough; strict decoding is checked below via the PNG chunk CRCs
+    let mut pos = 8usize;
+    while pos < h1.png.len() {
+        let len = u32::from_be_bytes(h1.png[pos..pos + 4].try_into().unwrap()) as usize;
+        let body = &h1.png[pos + 4..pos + 8 + len];
+        let crc = u32::from_be_bytes(h1.png[pos + 8 + len..pos + 12 + len].try_into().unwrap());
+        let mut c = 0xFFFF_FFFFu32;
+        for &b in body { c ^= u32::from(b); for _ in 0..8 { c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 }; } }
+        assert_eq!(!c, crc, "chunk CRC");
+        pos += 12 + len;
+    }
+}

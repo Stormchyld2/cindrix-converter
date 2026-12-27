@@ -127,6 +127,56 @@ pub fn analyze_ink(
     Ok(InkReport { dpi: INK_DPI, limit, pages, max_tac: mt, max_tac_page: mp, pages_over_limit: over, method: INK_METHOD.into() })
 }
 
+/// Total-area-coverage heatmap of one page. Colour bands are relative to the reference limit:
+/// transparent below 80 % of it, yellow 80–100 %, red above it, dark red 30 points or more above it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Heatmap {
+    pub png: Vec<u8>,
+    pub width_px: usize,
+    pub height_px: usize,
+    pub reference: f32,
+    /// True when the reference came from the configured limit; false when the 300 % default was used for display.
+    pub configured: bool,
+    pub max_tac: f64,
+    pub pixels_over: u64,
+    pub pixels_near: u64,
+    pub pct_over: f64,
+}
+
+pub const HEAT_DEFAULT_REFERENCE: f32 = 300.0;
+
+pub fn heat_pixels(r: &Raster, reference: f32) -> (Vec<u8>, u64, u64, f64) {
+    let lim = (f64::from(reference) / 100.0 * 255.0).round() as u32;
+    let near = (f64::from(reference) * 0.8 / 100.0 * 255.0).round() as u32;
+    let hard = lim + (30.0_f64 / 100.0 * 255.0).round() as u32;
+    let mut out = Vec::with_capacity(r.width * r.height * 4);
+    let (mut over, mut nr, mut mx) = (0u64, 0u64, 0u32);
+    for px in r.data.chunks_exact(4) {
+        let t = px.iter().map(|v| u32::from(*v)).sum::<u32>();
+        mx = mx.max(t);
+        // strictly above the limit, matching `ink_of_raster`
+        if t > lim {
+            over += 1;
+            out.extend_from_slice(if t >= hard { &[150, 0, 0, 215] } else { &[235, 30, 30, 200] });
+        } else if t > near {
+            nr += 1;
+            out.extend_from_slice(&[245, 205, 40, 150]);
+        } else {
+            out.extend_from_slice(&[0, 0, 0, 0]);
+        }
+    }
+    (out, over, nr, f64::from(mx) / 255.0 * 100.0)
+}
+
+pub fn ink_heatmap(engine: &GsEngine, pdf: &Path, page: u32, limit: Option<f32>, cancel: &AtomicBool) -> Result<Heatmap> {
+    let r = raster::render_page_raster(engine, pdf, "pamcmyk32", INK_DPI, page, cancel)?;
+    let reference = limit.unwrap_or(HEAT_DEFAULT_REFERENCE);
+    let (rgba, over, near, mx) = heat_pixels(&r, reference);
+    let png = raster::encode_rgba_png(r.width, r.height, &rgba)?;
+    Ok(Heatmap { png, width_px: r.width, height_px: r.height, reference, configured: limit.is_some(), max_tac: mx, pixels_over: over, pixels_near: near, pct_over: over as f64 / (r.width * r.height) as f64 * 100.0 })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageCompare {

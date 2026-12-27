@@ -4,6 +4,7 @@
   import type { PreflightResult } from "../lib/types";
   import { bytes, fmtBox, readinessText, standardLabel } from "../lib/format";
   import ChecksList from "../components/ChecksList.svelte";
+  import InkSummary from "../components/InkSummary.svelte";
   let path = $state(app.preflightTarget?.path ?? "");
   let mode = $state<"source" | "file">(app.preflightTarget?.mode ?? "source");
   let withInk = $state(!!app.engine?.ok);
@@ -64,9 +65,7 @@
       <h4 style="padding:8px">Output intents</h4>
       {#each i.outputIntents as oi}<div class="mono" style="padding:0 8px 8px">{oi.subtype}: {oi.conditionIdentifier} {oi.profile ? `— ${oi.profile.description} (${oi.profile.colorSpace})` : oi.hasProfile ? "(profile unreadable)" : "(no embedded profile)"}</div>{:else}<div class="hint" style="padding:0 8px 8px">None</div>{/each}
     {:else}
-      {#if res.ink}<div style="padding:8px">Method: {res.ink.method} at {res.ink.dpi} dpi. Maximum {res.ink.maxTac.toFixed(0)}% on page {res.ink.maxTacPage}{res.ink.limit ? `; limit ${res.ink.limit}%` : ""}.</div>
-        <table><thead><tr><th>Page</th><th>Avg C</th><th>M</th><th>Y</th><th>K</th><th>Avg total</th><th>Max TAC</th><th>Over limit</th></tr></thead><tbody>
-          {#each res.ink.pages as p}<tr><td>{p.page}</td><td class="num">{p.avgC.toFixed(1)}</td><td class="num">{p.avgM.toFixed(1)}</td><td class="num">{p.avgY.toFixed(1)}</td><td class="num">{p.avgK.toFixed(1)}</td><td class="num">{p.avgTotal.toFixed(1)}</td><td class="num">{p.maxTac.toFixed(0)}%</td><td class="num">{p.overLimitPct != null ? p.overLimitPct.toFixed(2) + "%" : "–"}</td></tr>{/each}</tbody></table>
+      {#if res.ink}<InkSummary ink={res.ink} path={path} />
       {:else}<div style="padding:8px" class="hint">Ink coverage was not measured.</div>{/if}
     {/if}
     </div>

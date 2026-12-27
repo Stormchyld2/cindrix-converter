@@ -187,3 +187,76 @@ pub fn render_png(engine: &GsEngine, pdf: &Path, page: u32, dpi: u32, cancel: &A
     }
     Ok(out)
 }
+
+/// Render ONE page with a raster device (pamcmyk32 / pgmraw) and return it.
+pub fn render_page_raster(engine: &GsEngine, pdf: &Path, device: &str, dpi: u32, page: u32, cancel: &AtomicBool) -> Result<Raster> {
+    let mut args = base_args(device, dpi, pdf);
+    args.insert(1, format!("-dFirstPage={}", page).into());
+    args.insert(1, format!("-dLastPage={}", page).into());
+    let mut got: Option<Raster> = None;
+    let mut err: Option<String> = None;
+    let o = gs::run_binary_stream(engine, &args, cancel, &mut |src: &mut dyn Read| {
+        let mut br = BufReader::with_capacity(1 << 20, src);
+        match read_next(&mut br) {
+            Ok(r) => {
+                got = r;
+                Ok(())
+            }
+            Err(e) => {
+                err = Some(e.clone());
+                Err(e)
+            }
+        }
+    })?;
+    if o.canceled {
+        return Err("canceled".into());
+    }
+    if o.exit_code != Some(0) {
+        return Err(format!("Ghostscript render failed (exit {:?}): {}", o.exit_code, o.stderr.lines().take(3).collect::<Vec<_>>().join(" | ")));
+    }
+    got.ok_or_else(|| err.unwrap_or_else(|| format!("page {page} produced no raster")))
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for &b in data {
+        c ^= u32::from(b);
+        for _ in 0..8 {
+            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+        }
+    }
+    !c
+}
+
+/// Minimal PNG encoder (8-bit RGBA) so no image crate is needed.
+pub fn encode_rgba_png(width: usize, height: usize, rgba: &[u8]) -> Result<Vec<u8>> {
+    use flate2::{Compression, write::ZlibEncoder};
+    use std::io::Write;
+    if rgba.len() != width * height * 4 {
+        return Err("PNG encoder: buffer size does not match the dimensions".into());
+    }
+    let mut raw = Vec::with_capacity(height * (width * 4 + 1));
+    for row in rgba.chunks_exact(width * 4) {
+        raw.push(0);
+        raw.extend_from_slice(row);
+    }
+    let mut z = ZlibEncoder::new(Vec::new(), Compression::fast());
+    z.write_all(&raw).map_err(|e| e.to_string())?;
+    let idat = z.finish().map_err(|e| e.to_string())?;
+    let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    let mut chunk = |kind: &[u8; 4], data: &[u8]| {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&crc32(&body).to_be_bytes());
+    };
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&(width as u32).to_be_bytes());
+    ihdr.extend_from_slice(&(height as u32).to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    chunk(b"IHDR", &ihdr);
+    chunk(b"IDAT", &idat);
+    chunk(b"IEND", &[]);
+    Ok(out)
+}

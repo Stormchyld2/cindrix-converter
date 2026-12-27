@@ -110,7 +110,7 @@ Run-Scenario -Name "behaviors" -TimeoutSec 600 -Spec @{
       $match = $null; $sel = @()
       foreach ($w in @($shell.Windows())) {
         try {
-          $loc = [System.Uri]::new($w.LocationURL).LocalPath
+          $loc = $w.Document.Folder.Self.Path
           $items = @(); try { $items = @($w.Document.SelectedItems() | ForEach-Object { $_.Path }) } catch {}
           if ($loc -ieq $dirOfTarget -or ($loc.TrimEnd('\') -ieq $dirOfTarget.TrimEnd('\'))) { $match = $loc; $sel = $items }
         } catch {}

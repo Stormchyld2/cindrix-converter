@@ -146,6 +146,42 @@ struct QualityInfo {
     limitations: Vec<&'static str>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HeatmapOut {
+    image: String,
+    width_px: usize,
+    height_px: usize,
+    reference: f32,
+    configured: bool,
+    max_tac: f64,
+    pct_over: f64,
+    pixels_over: u64,
+    pixels_near: u64,
+}
+
+#[tauri::command]
+async fn ink_heatmap(st: State<'_, AppState>, path: String, page: u32, limit: Option<f32>) -> Result<HeatmapOut, String> {
+    let engine = locate_engine(&st)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let cancel = AtomicBool::new(false);
+        let h = analysis::ink_heatmap(&engine, Path::new(&path), page.max(1), limit, &cancel)?;
+        Ok::<_, String>(HeatmapOut {
+            image: format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&h.png)),
+            width_px: h.width_px,
+            height_px: h.height_px,
+            reference: h.reference,
+            configured: h.configured,
+            max_tac: h.max_tac,
+            pct_over: h.pct_over,
+            pixels_over: h.pixels_over,
+            pixels_near: h.pixels_near,
+        })
+    })
+    .await
+    .map_err(s)?
+}
+
 #[tauri::command]
 fn quality_presets() -> QualityInfo {
     QualityInfo { profiles: cindrix_core::quality::all(), limitations: cindrix_core::quality::LIMITATIONS.to_vec() }
@@ -922,6 +958,7 @@ pub fn run() {
             icc_list,
             icc_bundle_report,
             quality_presets,
+            ink_heatmap,
             apply_quality,
             icc_candidates,
             icc_import,

@@ -294,6 +294,7 @@ export interface InkReport {
   pagesOverLimit: number[];
   method: string;
 }
+export interface Heatmap { image: string; widthPx: number; heightPx: number; reference: number; configured: boolean; maxTac: number; pctOver: number; pixelsOver: number; pixelsNear: number }
 export type RemedyCategory = "automatic" | "ownerSetting" | "sourceFix" | "cannotVerify";
 export type RemedyAction = { kind: "setOption"; field: string; value: unknown; label: string } | { kind: "open"; screen: string; label: string };
 export interface Remedy {
