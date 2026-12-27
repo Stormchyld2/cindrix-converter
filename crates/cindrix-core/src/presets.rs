@@ -95,6 +95,94 @@ impl PrinterProfile {
     }
 }
 
+/// How the app treats one printer requirement.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Level {
+    /// Checked automatically; a violation fails the check and blocks readiness.
+    Enforced,
+    /// Shown to the owner (settings warning or note); never decides the result.
+    Advisory,
+    /// Cannot be verified by software: the owner must confirm it with the printer's template or support.
+    Manual,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Requirement {
+    pub label: String,
+    pub value: String,
+    pub level: Level,
+    /// Where the value comes from: the printer document and date it was read, or "owner-defined" for custom profiles.
+    pub source: String,
+}
+
+impl PrinterProfile {
+    /// Every requirement of the profile classified by how the application treats it (Package J).
+    pub fn requirements(&self) -> Vec<Requirement> {
+        let from = if self.builtin {
+            match self.sources.first() {
+                Some(s) => format!("{} (verified {})", s.title, s.verified_on),
+                None => "generic profile: no printer document".into(),
+            }
+        } else {
+            "owner-defined".into()
+        };
+        let mut v = Vec::new();
+        let mut add = |label: &str, value: String, level: Level| v.push(Requirement { label: label.into(), value, level, source: from.clone() });
+        add("Output standard", format!("{} (recommended {})", self.allowed_standards.iter().map(|s| s.label()).collect::<Vec<_>>().join(", "), self.recommended_standard.label()), Level::Enforced);
+        add("Colour mode", self.allowed_color_modes.iter().map(|m| format!("{m:?}")).collect::<Vec<_>>().join(", "), Level::Enforced);
+        if let Some(h) = &self.icc_hint {
+            add("Printing condition / ICC", format!("{h}. The profile is not supplied by the printer through this app; a mismatch with your selection is warned about, never decided for you."), Level::Advisory);
+        }
+        if let Some(b) = self.bleed_outer_in {
+            add("Bleed (outside, top, bottom)", format!("{b} in"), Level::Enforced);
+        }
+        if let Some(b) = self.bleed_binding_in {
+            add("Bleed (binding edge)", format!("{b} in"), Level::Enforced);
+        }
+        if let Some((w, h)) = self.trim_size_in {
+            add("Trim size", format!("{w} × {h} in"), Level::Enforced);
+        }
+        for (l, x) in [("colour", self.min_ppi_color), ("grayscale", self.min_ppi_gray), ("monochrome", self.min_ppi_mono)] {
+            if let Some(x) = x {
+                add(&format!("Minimum image resolution ({l})"), format!("{x} ppi"), Level::Enforced);
+            }
+        }
+        if let Some(x) = self.max_ppi {
+            add("Maximum image resolution", format!("{x} ppi"), Level::Enforced);
+        }
+        if let Some(t) = self.tac_limit {
+            add("Total area coverage", format!("{t}% (measured as a local maximum, not an average)"), Level::Enforced);
+        }
+        if let Some(t) = self.small_text_k_only_pt {
+            add("Small black text", format!("K only at {t} pt and below"), Level::Enforced);
+        }
+        if self.embed_fonts {
+            add("Fonts", "all fonts embedded".into(), Level::Enforced);
+        }
+        if self.flatten_transparency {
+            add("Transparency", "flattened".into(), Level::Enforced);
+        }
+        if self.forbid_encryption {
+            add("Security", "no password or encryption".into(), Level::Enforced);
+        }
+        if self.forbid_spot_colors {
+            add("Spot colours", "none (converted)".into(), Level::Enforced);
+        }
+        if self.forbid_marks {
+            add("Printer marks", "no crop or registration marks (automatic detection is not implemented: look at the preview)".into(), Level::Manual);
+        }
+        for u in &self.unautomatable {
+            add("Cannot be machine-checked", u.clone(), Level::Manual);
+        }
+        for n in &self.notes {
+            add("Note", n.clone(), Level::Advisory);
+        }
+        v
+    }
+}
+
 fn src(title: &str, url: &str, on: &str, cov: &str) -> Source {
     Source { title: title.into(), url: url.into(), verified_on: on.into(), coverage: cov.into() }
 }
@@ -309,6 +397,30 @@ mod tests {
         let ids: std::collections::HashSet<_> = v.iter().map(|p| &p.id).collect();
         assert_eq!(ids.len(), v.len());
     }
+    #[test]
+    fn requirements_are_classified_and_sourced() {
+        for p in builtin() {
+            let r = p.requirements();
+            assert!(!r.is_empty());
+            assert!(r.iter().all(|x| !x.source.is_empty()));
+            if p.printer != "Generic / Custom" {
+                assert!(r.iter().all(|x| x.source.contains("verified 2026-")), "{}: {:?}", p.id, r.iter().find(|x| !x.source.contains("verified")));
+            }
+            // everything the profile lists as unautomatable is Manual, never Enforced
+            for u in &p.unautomatable {
+                assert!(r.iter().any(|x| x.level == Level::Manual && &x.value == u));
+            }
+        }
+        let ing = builtin().into_iter().find(|p| p.id == "ingram-cover").unwrap().requirements();
+        assert!(ing.iter().any(|x| x.label == "Total area coverage" && x.level == Level::Enforced && x.value.contains("240")));
+        assert!(ing.iter().any(|x| x.label == "Cannot be machine-checked" && x.value.contains("Cover template")));
+        let lulu = builtin().into_iter().find(|p| p.id == "lulu-interior").unwrap().requirements();
+        assert!(lulu.iter().any(|x| x.level == Level::Advisory && x.label.contains("ICC")));
+        let mut custom = builtin().into_iter().find(|p| p.id == "mixam-interior").unwrap();
+        custom.builtin = false;
+        assert!(custom.requirements().iter().all(|x| x.source == "owner-defined"));
+    }
+
     #[test]
     fn apply_sets_standard_and_tac() {
         let p = builtin().into_iter().find(|p| p.id == "ingram-interior-bw").unwrap();

@@ -181,6 +181,7 @@ export interface PrinterProfile {
   notes: string[];
   unautomatable: string[];
 }
+export interface Requirement { label: string; value: string; level: "enforced" | "advisory" | "manual"; source: string }
 export interface IccInfo {
   size: number;
   sha256: string;

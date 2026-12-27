@@ -183,6 +183,11 @@ async fn ink_heatmap(st: State<'_, AppState>, path: String, page: u32, limit: Op
 }
 
 #[tauri::command]
+fn profile_requirements(profile: presets::PrinterProfile) -> Vec<presets::Requirement> {
+    profile.requirements()
+}
+
+#[tauri::command]
 fn quality_presets() -> QualityInfo {
     QualityInfo { profiles: cindrix_core::quality::all(), limitations: cindrix_core::quality::LIMITATIONS.to_vec() }
 }
@@ -958,6 +963,7 @@ pub fn run() {
             icc_list,
             icc_bundle_report,
             quality_presets,
+            profile_requirements,
             ink_heatmap,
             apply_quality,
             icc_candidates,

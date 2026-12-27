@@ -18,6 +18,7 @@ export const api = {
   iccList: () => invoke<T.IccRef[]>("icc_list"),
   iccImport: (path: string, origin?: "system") => invoke<T.IccRef>("icc_import", { path, origin: origin ?? null }),
   inkHeatmap: (path: string, page: number, limit: number | null) => invoke<T.Heatmap>("ink_heatmap", { path, page, limit }),
+  profileRequirements: (profile: T.PrinterProfile) => invoke<T.Requirement[]>("profile_requirements", { profile }),
   qualityPresets: () => invoke<T.QualityInfo>("quality_presets"),
   applyQuality: (options: T.Options, preset: T.Preset) => invoke<T.Options>("apply_quality", { options, preset }),
   iccBundleReport: () => invoke<T.IccSyncReport>("icc_bundle_report"),
