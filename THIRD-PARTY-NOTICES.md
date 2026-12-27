@@ -17,7 +17,11 @@ Cindrix Converter is for the owner's personal use. Public binary releases are no
 Tauri 2 (MIT/Apache-2.0), lopdf (MIT), sha2 and flate2 (MIT/Apache-2.0), serde, Svelte 5 (MIT) and Vite (MIT).
 Run `cargo license` / `npm ls` for the full tree.
 
+## Test-only tools (never bundled)
+
+veraPDF (Apache-2.0 / MPL-2.0 dual licence) is downloaded by the CI workflow only to validate PDF/A test outputs. It is not part of the application or the portable ZIP. pypdf (BSD-3-Clause) is used by CI only for an independent page-box comparison.
+
 ## Microsoft components
 
 The Microsoft Edge WebView2 Evergreen runtime is required (preinstalled on current Windows 10/11) and is not bundled.
-The Microsoft Visual C++ x64 runtime DLLs needed by Ghostscript are copied app-locally from the build machine when available.
+The application executable links the C runtime statically. The Microsoft Visual C++ runtime DLLs needed by Ghostscript (`vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`) are Microsoft redistributable files copied app-locally from the build machine into `ghostscript\\bin`; they remain Microsoft's property under the Visual C++ redistribution terms.

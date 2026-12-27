@@ -44,3 +44,12 @@ Windows native Tauri app; portable or installer packaging decision after prototy
 - Status model: `JobStatus` (succeeded / succeeded-with-warnings / failed / canceled) is separate from `Readiness` (not-ready / unverified / verified). A conversion can never be *Verified* for PDF/X without an independent validator, so PDF/X results are *Unverified*.
 - Trim/bleed: Ghostscript output is re-opened with lopdf, expected boxes are computed in the visual frame (rotation and non-zero origins handled), missing/changed boxes are rewritten, and the file is re-inspected; the result is never trusted without that re-inspection. TrimBox is never fabricated unless the owner enables reconstruction.
 - Publishing is atomic and no-clobber; overwrite requires explicit approval; the output can never be the source file.
+
+## Packaging and runtime prerequisites (final verification)
+
+- Release layout: `CindrixConverter.exe`, `ghostscript/{bin,lib,Resource,iccprofiles,doc}`, `licenses/`, `CindrixData/` (portable settings, history, reports and ICC library), `README-START-HERE.txt`, `BUILD-INFO.json` (source commit, workflow run, Ghostscript installer SHA-256). If the folder is not writable (for example under Program Files) the app falls back to `%APPDATA%\CindrixConverter`.
+- The application executable links the C runtime statically (`.cargo/config.toml`, `+crt-static`); `dumpbin /dependents` in the verified run shows it imports only Windows system DLLs. Ghostscript's `gswin64c.exe`/`gsdll64.dll` import `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll` and `MSVCP140.dll`; the fetch script copies these three app-local redistributable DLLs next to them from the build machine, and `scripts/verify-package.ps1` fails if they are missing. The Universal CRT (`api-ms-win-crt-*`) is part of Windows 10/11.
+- WebView2 (Evergreen runtime) is the one external prerequisite and is not bundled.
+- The engine is also accepted from a user-chosen folder or executable (Settings), and the backend refuses to start a batch without a usable engine, independent of the disabled button.
+- Output integrity: the SHA-256 of the candidate that was inspected and validated (after page-box restoration) is recorded as `validatedSha256` and must equal the SHA-256 of the published file, otherwise the job fails.
+- Untagged-content colour: optional default RGB/Gray/CMYK source profiles are staged by SHA-256 identity and passed as `-sDefaultRGBProfile` / `-sDefaultGrayProfile` / `-sDefaultCMYKProfile` (with `--permit-file-read`).

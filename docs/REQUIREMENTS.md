@@ -21,7 +21,7 @@ Status: initial agreed product direction, with implementation decisions and actu
 ## R03 — Color and ICC
 
 - CMYK, RGB, grayscale and unchanged color controls, profile import/browse and local library, display profile description/color space and reject incompatible or invalid profiles. Use printer-specified or user-provided ICCs; no arbitrary default branded printing condition.
-- Configure input/default profiles for untagged content and destination profile for actual conversion; attach matching output intent for relevant formats, verify bytes/identity and color component count afterward. Output intent alone is not conversion.
+- Configure input/default profiles for untagged content (implemented: ICC & Color screen, `source*Icc` options) and destination profile for actual conversion; attach matching output intent for relevant formats, verify bytes/identity and color component count afterward. Output intent alone is not conversion.
 - Rendering intent selection where supported; configurable process versus spot-color behavior as appropriate. Do not silently discard spot colors; warn or fail where policy requires. Black-preservation options and K-only small text verification must be distinguished; never promise K-only from an untested engine option.
 - Per-page average CMYK ink coverage, plus maximum localized total area coverage analysis with clearly documented render resolution, sampling limitations and threshold. Printer TAC check is not equivalent to average ink usage.
 - Report unsupported/unknown color spaces, transparency and profile conditions explicitly; no guarantee printed colors match a display or proof.

@@ -19,6 +19,10 @@ $fx = "$work\fixtures ü"; New-Item -ItemType Directory $fx | Out-Null
 $icc = Join-Path $AppDir "ghostscript\iccprofiles\default_cmyk.icc"
 foreach ($v in "GS_LIB","GS_OPTIONS","GS_DEVICE","GS_FONTPATH","GS_DLL","CINDRIX_GS_ROOT","CINDRIX_DATA_DIR") { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
 $script:failures = @()
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class Win { [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e); }
+"@
 $script:summary = @()
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
@@ -158,56 +162,61 @@ Run-Scenario -Name "book" -TimeoutSec 1100 -ScreenshotAtResult -Spec @{ book = "
 }
 if ((Sha "$fx\book_350.pdf") -ne $hashes["$fx\book_350.pdf"]) { $script:failures += "book-source-changed" }
 
-# 7. native OLE drag and drop from a real WinForms drag source onto the app window
+# 7. native OLE drag and drop from a real WinForms drag source onto the app window.
+#    The drag runs in a CHILD pwsh process with a hard timeout (a modal drag loop must never be able to hang the build).
+$dragScript = @'
+param($Pid0, $Files)
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @"
 using System; using System.Runtime.InteropServices;
 public class Win { [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; } }
 "@
+$p = Get-Process -Id $Pid0
+$r = New-Object Win+RECT
+[void][Win]::GetWindowRect($p.MainWindowHandle, [ref]$r)
+"app window rect: $($r.Left),$($r.Top) - $($r.Right),$($r.Bottom)"
+[void][Win]::SetForegroundWindow($p.MainWindowHandle)
+$tx = [Math]::Min($r.Left + 180, $r.Right - 50); $ty = [Math]::Min($r.Top + 260, $r.Bottom - 80)
+$form = New-Object System.Windows.Forms.Form
+$form.FormBorderStyle = "None"; $form.TopMost = $true; $form.StartPosition = "Manual"; $form.Size = New-Object System.Drawing.Size(160, 50)
+$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$form.Location = New-Object System.Drawing.Point(($b.Width - 180), 4)
+$lbl = New-Object System.Windows.Forms.Label; $lbl.Text = "drag source"; $lbl.Dock = "Fill"; $lbl.BackColor = [System.Drawing.Color]::Orange
+$form.Controls.Add($lbl)
+$global:dd = @{ files = [string[]]($Files -split ",");  lbl = $lbl; form = $form; step = 0; done = $false; err = ""; tx = $tx; ty = $ty; sx = ($form.Location.X + 80); sy = ($form.Location.Y + 25) }
+$timer = New-Object System.Windows.Forms.Timer; $timer.Interval = 60
+$global:dd.timer = $timer
+$timer.Add_Tick({
+  try {
+    $d = $global:dd; $d.step++
+    if ($d.step -eq 1) { [void][Win]::SetCursorPos($d.sx, $d.sy) }
+    elseif ($d.step -eq 4) { [Win]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero) }
+    elseif ($d.step -eq 5) {
+      $sc = New-Object System.Collections.Specialized.StringCollection; $sc.AddRange([string[]]$d.files)
+      $data = New-Object System.Windows.Forms.DataObject; $data.SetFileDropList($sc)
+      [void]$d.lbl.DoDragDrop($data, [System.Windows.Forms.DragDropEffects]::Copy)
+      $d.done = $true
+    }
+    elseif ($d.step -gt 8 -and $d.step -le 38) { $f = ($d.step - 8) / 30.0; [void][Win]::SetCursorPos([int]($d.sx + ($d.tx - $d.sx) * $f), [int]($d.sy + ($d.ty - $d.sy) * $f)) }
+    elseif ($d.step -eq 42) { [Win]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero) }
+    elseif ($d.step -gt 70) { $d.timer.Stop(); $d.form.Close() }
+  } catch { $global:dd.err += "$_ " }
+})
+$form.Add_Shown({ $timer.Start() })
+[void]$form.ShowDialog()
+"drag finished; DoDragDrop returned: $($global:dd.done) errors: $($global:dd.err)"
+'@
+Set-Content "$work\drag.ps1" $dragScript
 $dropFiles = @("$fx\cover_spread.pdf", "$fx\black_text.pdf")
-$dragSpec = @{ inputs = $dropFiles; hold = 3000 }
-Run-Scenario -Name "dragdrop" -TimeoutSec 150 -Spec $dragSpec -ScreenshotAtResult -During {
+Run-Scenario -Name "dragdrop" -TimeoutSec 150 -Spec @{ inputs = $dropFiles; hold = 3000 } -ScreenshotAtResult -During {
   param($p)
   Start-Sleep -Seconds 14
   $p.Refresh()
-  $r = New-Object Win+RECT
-  [void][Win]::GetWindowRect($p.MainWindowHandle, [ref]$r)
-  Write-Host ("  app window rect: {0},{1} - {2},{3}" -f $r.Left, $r.Top, $r.Right, $r.Bottom)
-  [void][Win]::SetForegroundWindow($p.MainWindowHandle)
-  $targetX = [Math]::Min($r.Left + 180, $r.Right - 50); $targetY = [Math]::Min($r.Top + 260, $r.Bottom - 80)
-  $form = New-Object System.Windows.Forms.Form
-  $form.FormBorderStyle = "None"; $form.TopMost = $true; $form.StartPosition = "Manual"; $form.Size = New-Object System.Drawing.Size(160, 50)
-  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-  $form.Location = New-Object System.Drawing.Point(($b.Width - 180), 4)
-  $lbl = New-Object System.Windows.Forms.Label; $lbl.Text = "drag source"; $lbl.Dock = "Fill"; $lbl.BackColor = [System.Drawing.Color]::Orange
-  $form.Controls.Add($lbl)
-  # NOTE: WinForms event handlers run in their own scope, so everything they use lives in $global:
-  $global:dd = @{ files = $dropFiles; lbl = $lbl; form = $form; step = 0; done = $false; err = ""; tx = $targetX; ty = $targetY; sx = ($form.Location.X + 80); sy = ($form.Location.Y + 25) }
-  $timer = New-Object System.Windows.Forms.Timer; $timer.Interval = 60
-  $global:dd.timer = $timer
-  $timer.Add_Tick({
-    try {
-      $d = $global:dd; $d.step++
-      if ($d.step -eq 1) { [void][Win]::SetCursorPos($d.sx, $d.sy) }
-      elseif ($d.step -eq 4) { [Win]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero) }          # left button down on the label
-      elseif ($d.step -eq 5) {
-        $sc = New-Object System.Collections.Specialized.StringCollection; $sc.AddRange([string[]]$d.files)
-        $data = New-Object System.Windows.Forms.DataObject; $data.SetFileDropList($sc)
-        [void]$d.lbl.DoDragDrop($data, [System.Windows.Forms.DragDropEffects]::Copy)           # blocks (nested loop) until the button is released
-        $d.done = $true
-      }
-      elseif ($d.step -gt 8 -and $d.step -le 38) {
-        $f = ($d.step - 8) / 30.0
-        [void][Win]::SetCursorPos([int]($d.sx + ($d.tx - $d.sx) * $f), [int]($d.sy + ($d.ty - $d.sy) * $f))
-      }
-      elseif ($d.step -eq 42) { [Win]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero) }          # left button up over the app = drop
-      elseif ($d.step -gt 70) { $d.timer.Stop(); $d.form.Close() }
-    } catch { $global:dd.err += "$_ " }
-  })
-  $form.Add_Shown({ $timer.Start() })
-  [void]$form.ShowDialog()
-  Write-Host "  drag form finished; DoDragDrop returned: $($global:dd.done) errors: $($global:dd.err)"
+  $child = Start-Process pwsh -ArgumentList @("-NoProfile", "-File", "$work\drag.ps1", "-Pid0", $p.Id, "-Files", ($dropFiles -join ",")) -PassThru -RedirectStandardOutput "$work\drag.out" -RedirectStandardError "$work\drag.err"
+  if (-not $child.WaitForExit(40000)) { Write-Host "  drag helper exceeded 40 s and was killed"; try { $child.Kill() } catch {}; [Win]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero) }
+  Get-Content "$work\drag.out", "$work\drag.err" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  drag: $_" }
 }
 
 if ($script:failures -contains "dragdrop") {

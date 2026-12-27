@@ -4,12 +4,16 @@ An offline Windows desktop utility for converting existing PDF documents for pri
 
 **Status:** Packages 1–3 implemented on branch `feature/converter-packages-1-3` (not merged). The conversion pipeline, trim/bleed preservation, preflight checks, printer profiles and the Tauri/Svelte interface exist and are tested; see [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) for the honest pass / unverified / open status of every acceptance item. No production release, public binary or certification exists, and none is planned.
 
+## Using the private portable build (owner)
+
+The portable build is a **private** artifact of the GitHub Actions workflow `windows-validation` (repository is private; never a public release). Download `CindrixConverter-portable-win-x64` from the workflow run, check the SHA-256 in `CindrixConverter-portable-win-x64.zip.sha256`, and extract the whole ZIP to a writable folder (for example `C:\Tools\CindrixConverter`). Run `CindrixConverter.exe`; nothing is installed and Ghostscript is bundled. `README-START-HERE.txt` inside the ZIP repeats these steps. Prerequisites: Windows 10/11 x64 and the Microsoft Edge WebView2 Runtime (preinstalled on current systems). The practical owner test list is in [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md).
+
 ## Build and run (developers)
 
 - Frontend: `npm ci && npm run build` (checks: `npx svelte-check`, `npx vitest run`).
-- Core tests need a Ghostscript layout: on Windows run `scripts/fetch-ghostscript.ps1` (downloads the pinned official installer, verifies its SHA-256, extracts it into git-ignored `ghostscript/` without installing it), then `set CINDRIX_GS_ROOT=%CD%\ghostscript` and `cargo test -p cindrix-core`.
-- App: `cargo build --release -p cindrix-converter`, then `scripts/package-portable.ps1` assembles a **private** portable folder in git-ignored `portable/`. Do not publish it.
-- The GitHub Actions workflow `windows-validation` performs the fetch, test, build and a scripted WebView2 run on a Windows runner.
+- Core tests need a Ghostscript layout: on Windows run `scripts/fetch-ghostscript.ps1` (downloads the pinned official installer, verifies its SHA-256, extracts it into git-ignored `ghostscript/` without installing it), then `set CINDRIX_GS_ROOT=%CD%\ghostscript` and `cargo test -p cindrix-core`. Optional: `CINDRIX_VERAPDF` pointing at a veraPDF CLI enables the PDF/A validator test.
+- App: `cargo build --release -p cindrix-converter`, then `scripts/package-portable.ps1` assembles a **private** portable folder and ZIP in git-ignored `portable/`; `scripts/verify-package.ps1` checks the ZIP. Do not publish them.
+- `scripts/ci-selftest.ps1` is the native Windows scenario driver used by the workflow (it drives the real UI inside WebView2 through the `CINDRIX_SELFTEST` hook).
 
 ## Purpose
 
