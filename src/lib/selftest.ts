@@ -1,9 +1,9 @@
 // Scripted self-test for real-WebView2 validation. Enabled only when CINDRIX_SELFTEST holds a JSON spec:
-//   {"scenario":"main|missing-engine|behaviors|overlay|book|persist-write|persist-check|dragdrop|batch|recipes", "result":"...", ...}
+//   {"scenario":"main|missing-engine|behaviors|overlay|book|persist-write|persist-check|dragdrop|batch|recipes|maintenance", "result":"...", ...}
 // It drives the real UI DOM (clicks real buttons, reads rendered text, image sizes and pixels) and writes a
 // JSON result. It is a scripted check, not a substitute for a human trying the app.
 import { api } from "./api";
-import { app, addPaths, refreshIcc, refreshEngine, refreshRecipes, setColorMode, setStandard, scheduleSave, isBusy } from "./state.svelte";
+import { loadAll, app, addPaths, refreshIcc, refreshEngine, refreshRecipes, setColorMode, setStandard, scheduleSave, isBusy } from "./state.svelte";
 
 interface Spec {
   scenario?: string;
@@ -86,6 +86,7 @@ export async function selftestRun() {
     else if (sc === "dragdrop") await scDrag(spec, rec);
     else if (sc === "batch") await scBatch(spec, rec);
     else if (sc === "recipes") await scRecipes(spec, rec);
+    else if (sc === "maintenance") await scMaintenance(spec, rec);
     else rec("scenario", false, "unknown scenario " + sc);
   } catch (e) {
     rec("selftest-exception", false, String(e));
@@ -275,6 +276,33 @@ async function scRecipes(spec: Spec, rec: Rec) {
   rec("default-recipe-on-new-file", app.queue[1]?.recipeName === "Cindrix Standard Print", String(app.queue[1]?.recipeName));
   await api.setDefaultRecipe(null);
   await api.deleteRecipe(mine!.id);
+}
+
+// ---------------------------------------------------------------- settings, backup, restore, reset (Package M)
+async function scMaintenance(spec: Spec, rec: Rec) {
+  app.screen = "settings";
+  await sleep(800);
+  const txt = (id: string) => q(`[data-testid="${id}"]`)?.textContent ?? "";
+  rec("build-commit-shown", /^[0-9a-f]{7,40}$/.test(txt("build-commit").trim()) || txt("build-commit").trim() === "unknown", txt("build-commit"));
+  rec("validator-status-shown", txt("validator-status").length > 5, txt("validator-status").slice(0, 100));
+  rec("inventory-shown", /ICC profiles: \d+/.test(txt("library-inventory")) && /recipes: \d+/.test(txt("library-inventory")), txt("library-inventory").slice(0, 140));
+  rec("portable-check-shown", txt("portable-check").length > 10, txt("portable-check").slice(0, 100));
+  const d = await api.diagnostics(true);
+  rec("diagnostics", d.markdown.includes("diagnostic report") && d.markdown.includes("Ghostscript") && !d.markdown.includes(".pdf"), d.markdown.split("\n").slice(0, 3).join(" "));
+  // backup, then restore over existing data: refused until authorised, then restored with the old data kept
+  const bdir = await api.backupData(spec.outDir!);
+  const plan = await api.restorePreview(bdir);
+  rec("backup-verified", plan.files >= 2 && plan.willOverwrite.includes("settings.json"), `${plan.files} files; would replace ${plan.willOverwrite.join(", ")}`);
+  let refused = false; try { await api.restoreData(bdir, false); } catch (x) { refused = String(x).includes("Nothing was changed"); }
+  rec("restore-needs-authorisation", refused, "refused without confirmation");
+  const rr = await api.restoreData(bdir, true);
+  rec("restore-keeps-previous", rr.restored === plan.files && !!rr.previousDataCopy, rr.previousDataCopy ?? "none");
+  const moved = await api.resetSettings("history");
+  rec("reset-history", Array.isArray(moved), JSON.stringify(moved));
+  const f = await api.portableCheck();
+  rec("portable-check-runs", Array.isArray(f), f.map((x) => x.id).join(",") || "no findings");
+  await loadAll();
+  rec("reloaded-after-restore", !!app.settings && app.icc.length >= 7, `${app.icc.length} ICC profiles`);
 }
 
 // ---------------------------------------------------------------- missing engine

@@ -140,6 +140,7 @@ $persistExe = "$work\persist ü"; New-Item -ItemType Directory $persistExe | Out
 $exp = @{ suffix = "_persist-ü"; concurrency = 2; outputDir = "D:\out dir ü"; tac = 280 }
 Run-Scenario -Name "persist-write" -ExeDir $persistExe -TimeoutSec 120 -Spec @{ icc = $icc; expect = $exp; hold = 500 }
 Run-Scenario -Name "persist-check" -ExeDir $persistExe -TimeoutSec 120 -Spec @{ expect = $exp; hold = 500 }
+Run-Scenario -Name "maintenance" -ExeDir $persistExe -TimeoutSec 180 -Spec @{ outDir = "$work\maintenance\backups ü"; hold = 1500 }
 Write-Host "settings.json written by the app:"; Get-Content "$persistExe\CindrixData\settings.json" -TotalCount 12 -ErrorAction SilentlyContinue
 Get-ChildItem "$persistExe\CindrixData" -Recurse | Select-Object FullName, Length | Format-Table | Out-String | Write-Host
 

@@ -144,6 +144,8 @@ export interface AppInfo {
   webview: string;
   testedGs: string;
   selftest: string | null;
+  buildCommit: string;
+  portableData: boolean;
 }
 export interface Source {
   title: string;
@@ -446,3 +448,9 @@ export interface Verdict {
 }
 export interface ReportView { verdict: Verdict; sections: [string, string[]][] }
 export interface EngineMessage { level: "warning" | "error"; text: string; count: number }
+
+export interface ValidatorStatus { available: boolean; origin: string; path: string | null; version: string | null; error: string | null; java: string }
+export interface Diagnostics { markdown: string; json: Record<string, unknown> }
+export interface RestorePlan { created: string; appVersion: string; files: number; willOverwrite: string[]; newFiles: string[] }
+export interface RestoreReport { restored: number; previousDataCopy: string | null }
+export interface PortableFinding { id: string; message: string; fixable: boolean }

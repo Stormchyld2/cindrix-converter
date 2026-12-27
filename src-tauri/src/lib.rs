@@ -63,6 +63,8 @@ struct AppInfo {
     webview: String,
     tested_gs: String,
     selftest: Option<String>,
+    build_commit: String,
+    portable_data: bool,
 }
 
 #[tauri::command]
@@ -74,6 +76,8 @@ fn app_info(app: AppHandle, st: State<AppState>) -> AppInfo {
         platform: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         webview: tauri::webview_version().unwrap_or_else(|_| "unknown".into()),
         tested_gs: gs::TESTED_VERSION.into(),
+        build_commit: env!("CINDRIX_BUILD_COMMIT").into(),
+        portable_data: st.store.dir.starts_with(&st.app_dir),
         selftest: std::env::var("CINDRIX_SELFTEST").ok().filter(|_| {
             let _ = &app;
             true
@@ -193,6 +197,183 @@ async fn validator_status(st: State<'_, AppState>) -> Result<cindrix_core::valid
     let sset: AppSettings = st.store.load("settings.json", SETTINGS_SCHEMA).value;
     let custom = (!sset.verapdf_path.trim().is_empty()).then(|| PathBuf::from(sset.verapdf_path.trim()));
     tauri::async_runtime::spawn_blocking(move || cindrix_core::validator::status(&app_dir, custom.as_deref())).await.map_err(s)
+}
+
+// ---- maintenance (Package M) --------------------------------------------
+
+fn stamp() -> String {
+    convert::iso_now().replace([':', '-'], "")
+}
+
+fn user_markers() -> Vec<String> {
+    let mut v = vec![];
+    for k in ["USERNAME", "USER"] {
+        if let Ok(x) = std::env::var(k) {
+            v.push(x);
+        }
+    }
+    v
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Diagnostics {
+    markdown: String,
+    json: serde_json::Value,
+}
+
+fn build_diagnostics(st: &AppState, app: &AppHandle, redact: bool) -> Diagnostics {
+    let settings: AppSettings = st.store.load("settings.json", SETTINGS_SCHEMA).value;
+    let custom = (!settings.gs_custom_path.trim().is_empty()).then(|| PathBuf::from(settings.gs_custom_path.trim()));
+    let engine = gs::locate(&st.app_dir, custom.as_deref());
+    let lib = st.store.load::<IccLibrary>("icc.json", 1).value;
+    let sync = st.icc_sync.lock().unwrap().clone();
+    let vcustom = (!settings.verapdf_path.trim().is_empty()).then(|| PathBuf::from(settings.verapdf_path.trim()));
+    let val = cindrix_core::validator::status(&st.app_dir, vcustom.as_deref());
+    let recipes = recipe_list(st);
+    let printers = all_printers(st);
+    let hist: History = st.store.load("history.json", 1).value;
+    let mut by_origin: std::collections::BTreeMap<String, u32> = Default::default();
+    for p in &lib.profiles {
+        *by_origin.entry(if p.meta.origin.is_empty() { "imported".into() } else { p.meta.origin.clone() }).or_default() += 1;
+    }
+    let (eng_json, eng_md) = match &engine {
+        Ok(e) => (
+            serde_json::json!({"ok": true, "version": e.version, "tested": e.tested, "origin": e.origin, "exe": e.exe.display().to_string(), "bundled": e.origin.contains("bundled") || e.origin.contains("app"), "devices": e.devices, "missingDevices": e.missing_devices}),
+            format!("Ghostscript {} ({}) at {}; devices present {}, missing {}", e.version, e.origin, e.exe.display(), e.devices.len(), if e.missing_devices.is_empty() { "none".into() } else { e.missing_devices.join(", ") }),
+        ),
+        Err(x) => (serde_json::json!({"ok": false, "error": x}), format!("Ghostscript unavailable: {x}")),
+    };
+    let webview = tauri::webview_version().unwrap_or_else(|_| "unknown".into());
+    let _ = app;
+    let json = serde_json::json!({
+        "application": {"name": "Cindrix Converter", "version": env!("CARGO_PKG_VERSION"), "buildCommit": env!("CINDRIX_BUILD_COMMIT"), "platform": format!("{} {}", std::env::consts::OS, std::env::consts::ARCH), "webview": webview},
+        "folders": {"application": st.app_dir.display().to_string(), "data": st.store.dir.display().to_string(), "portableData": st.store.dir.starts_with(&st.app_dir)},
+        "engine": eng_json,
+        "validator": val,
+        "processing": {"parallelFiles": settings.concurrency},
+        "iccLibrary": {"total": lib.profiles.len(), "byOrigin": by_origin, "bundledRejected": sync.rejected.len(), "bundledUnavailable": sync.missing.len(), "notBundled": sync.not_bundled.iter().map(|n| n.id.clone()).collect::<Vec<_>>()},
+        "printerProfiles": {"total": printers.len(), "custom": printers.iter().filter(|p| !p.builtin).count()},
+        "recipes": {"total": recipes.recipes.len(), "custom": recipes.recipes.iter().filter(|r| !r.recipe.builtin).count(), "defaultId": recipes.default_id},
+        "history": {"entries": hist.entries.len()},
+    });
+    let md = format!(
+        "# Cindrix Converter diagnostic report\n\nGenerated {}. Contains no PDF content and no document names.\n\n## Application\n\n- Version {} (build commit {})\n- Platform {}; WebView {}\n- Application folder: {}\n- Data folder: {} ({})\n\n## Engine\n\n- {}\n- Parallel files: {}\n\n## Independent validator\n\n- {}\n\n## Libraries\n\n- ICC profiles: {} ({})\n- Printer profiles: {} ({} yours)\n- Recipes: {} ({} yours)\n- History entries: {}\n",
+        convert::iso_now(), env!("CARGO_PKG_VERSION"), env!("CINDRIX_BUILD_COMMIT"), format!("{} {}", std::env::consts::OS, std::env::consts::ARCH), webview,
+        st.app_dir.display(), st.store.dir.display(), if st.store.dir.starts_with(&st.app_dir) { "portable: beside the application" } else { "not beside the application" },
+        eng_md, settings.concurrency,
+        if val.available { format!("veraPDF {} ({}; Java: {})", val.version.clone().unwrap_or_default(), val.origin, val.java) } else { format!("not available{}", val.error.as_ref().map(|e| format!(" ({e})")).unwrap_or_default()) },
+        lib.profiles.len(), by_origin.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", "),
+        printers.len(), printers.iter().filter(|p| !p.builtin).count(), recipes.recipes.len(), recipes.recipes.iter().filter(|r| !r.recipe.builtin).count(), hist.entries.len(),
+    );
+    if redact {
+        let m = user_markers();
+        return Diagnostics { markdown: cindrix_core::maintenance::redact(&md, &m), json: serde_json::from_str(&cindrix_core::maintenance::redact(&json.to_string(), &m)).unwrap_or(json) };
+    }
+    Diagnostics { markdown: md, json }
+}
+
+#[tauri::command]
+async fn diagnostics(st: State<'_, AppState>, app: AppHandle, redact: bool) -> Result<Diagnostics, String> {
+    Ok(build_diagnostics(&st, &app, redact))
+}
+
+#[tauri::command]
+async fn export_diagnostics(st: State<'_, AppState>, app: AppHandle, path: String, redact: bool) -> Result<(), String> {
+    let d = build_diagnostics(&st, &app, redact);
+    std::fs::write(path, d.markdown).map_err(s)
+}
+
+#[tauri::command]
+fn backup_data(st: State<AppState>, dest_dir: String) -> Result<String, String> {
+    let dest = cindrix_core::maintenance::backup(&st.store.dir, Path::new(&dest_dir), &stamp(), env!("CARGO_PKG_VERSION"))?;
+    Ok(dest.display().to_string())
+}
+
+#[tauri::command]
+fn restore_preview(st: State<AppState>, backup_dir: String) -> Result<cindrix_core::maintenance::RestorePlan, String> {
+    cindrix_core::maintenance::restore_plan(Path::new(&backup_dir), &st.store.dir)
+}
+
+#[tauri::command]
+fn restore_data(st: State<AppState>, backup_dir: String, authorize_overwrite: bool) -> Result<cindrix_core::maintenance::RestoreReport, String> {
+    let r = cindrix_core::maintenance::restore(Path::new(&backup_dir), &st.store.dir, authorize_overwrite, &stamp())?;
+    // bundled ICC profiles are re-registered from the application folder, never taken from a backup
+    resync_icc(&st);
+    Ok(r)
+}
+
+#[tauri::command]
+fn reset_settings(st: State<AppState>, which: String) -> Result<Vec<String>, String> {
+    let files: &[&str] = match which.as_str() {
+        "settings" => &["settings.json"],
+        "recipes" => &["recipes.json"],
+        "printers" => &["presets.json"],
+        "history" => &["history.json"],
+        _ => return Err("Unknown reset scope.".into()),
+    };
+    cindrix_core::maintenance::reset(&st.store.dir, files, &stamp())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PortableFinding {
+    id: String,
+    message: String,
+    fixable: bool,
+}
+
+#[tauri::command]
+fn portable_check(st: State<AppState>) -> Vec<PortableFinding> {
+    let s: AppSettings = st.store.load("settings.json", SETTINGS_SCHEMA).value;
+    let mut v = vec![];
+    let mut add = |id: &str, m: String, fixable: bool| v.push(PortableFinding { id: id.into(), message: m, fixable });
+    if !st.store.dir.starts_with(&st.app_dir) {
+        add("data-location", format!("The data folder ({}) is not beside the application, so moving the application folder does not move your settings. Copy the CindrixData folder next to the application to make it portable.", st.store.dir.display()), false);
+    }
+    if !s.output_dir.trim().is_empty() && !Path::new(s.output_dir.trim()).is_dir() {
+        add("output-dir", format!("The output folder {} does not exist on this computer.", s.output_dir), true);
+    }
+    if !s.gs_custom_path.trim().is_empty() && !Path::new(s.gs_custom_path.trim()).exists() {
+        add("gs-path", format!("The custom engine path {} does not exist; the bundled engine would be used.", s.gs_custom_path), true);
+    }
+    if !s.verapdf_path.trim().is_empty() && !Path::new(s.verapdf_path.trim()).exists() {
+        add("verapdf-path", format!("The validator path {} does not exist.", s.verapdf_path), true);
+    }
+    let lib = st.store.load::<IccLibrary>("icc.json", 1).value;
+    let missing: Vec<String> = lib.profiles.iter().filter(|p| p.meta.origin != "bundled" && !p.path.is_file()).map(|p| p.description.clone()).collect();
+    if !missing.is_empty() {
+        add("icc-files", format!("{} imported ICC profile(s) no longer have their file ({}). Re-import them in ICC & Color.", missing.len(), missing.iter().take(4).cloned().collect::<Vec<_>>().join(", ")), false);
+    }
+    if let Some(rep) = Some(st.icc_sync.lock().unwrap().clone()) {
+        if !rep.rejected.is_empty() || !rep.missing.is_empty() {
+            add("icc-bundled", format!("Bundled ICC profiles: {} rejected, {} unavailable. Re-extract the application folder.", rep.rejected.len(), rep.missing.len()), false);
+        }
+    }
+    v
+}
+
+/// Clear stale machine-specific paths (they are copied to a backup first); never touches documents.
+#[tauri::command]
+fn portable_fix(st: State<AppState>) -> Result<Vec<String>, String> {
+    let findings = portable_check(st.clone());
+    let mut s: AppSettings = st.store.load("settings.json", SETTINGS_SCHEMA).value;
+    cindrix_core::maintenance::reset(&st.store.dir, &[], &stamp())?;
+    let keep = st.store.dir.join("backups").join(format!("before-portable-fix-{}", stamp()));
+    let _ = std::fs::create_dir_all(&keep);
+    let _ = std::fs::copy(st.store.path("settings.json"), keep.join("settings.json"));
+    let mut done = vec![];
+    for f in findings.iter().filter(|f| f.fixable) {
+        match f.id.as_str() {
+            "output-dir" => s.output_dir.clear(),
+            "gs-path" => s.gs_custom_path.clear(),
+            "verapdf-path" => s.verapdf_path.clear(),
+            _ => continue,
+        }
+        done.push(f.message.clone());
+    }
+    st.store.save("settings.json", SETTINGS_SCHEMA, &s)?;
+    Ok(done)
 }
 
 #[tauri::command]
@@ -1126,6 +1307,14 @@ pub fn run() {
             icc_list,
             icc_bundle_report,
             quality_presets,
+            diagnostics,
+            export_diagnostics,
+            backup_data,
+            restore_preview,
+            restore_data,
+            reset_settings,
+            portable_check,
+            portable_fix,
             validator_status,
             list_recipes,
             save_recipe,
