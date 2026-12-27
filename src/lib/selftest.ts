@@ -105,14 +105,15 @@ async function setupOut(spec: Spec) {
   app.settings!.outputDir = spec.outDir!;
   await until(() => app.conflicts.length === 0, 10000, "settings validation").catch(() => {});
 }
+let lastConvertBlock = "";
 async function clickConvert(): Promise<boolean> {
   const btn = q<HTMLButtonElement>('[data-testid="convert"]');
-  if (!btn || btn.disabled) return false;
+  if (!btn || btn.disabled) { lastConvertBlock = (q('[data-testid="config-issues"]')?.textContent ?? "no issues shown").slice(0, 700); return false; }
   btn.click();
   return true;
 }
 async function waitAll(ms: number) {
-  await until(() => app.queue.length > 0 && app.queue.every(done), ms, "conversion");
+  await until(() => app.queue.length > 0 && app.queue.every(done), ms, "conversion " + "(states are reported on failure)").catch((e) => { throw new Error(String(e) + " :: " + app.queue.map((i) => `${i.name}:${i.state}:${i.message}`).join(" | ") + " :: " + JSON.stringify(lastConvertBlock)); });
 }
 async function listOut(dir: string): Promise<string[]> {
   try { return (await api.addFolder(dir, false)).map((f) => f.name).sort(); } catch { return []; }
