@@ -67,7 +67,8 @@ export async function selftestRun() {
       extra.iccBundle = { registered: bundled.length, rejected: rep.rejected, missing: rep.missing, notBundled: rep.notBundled.map((n) => n.id) };
       const need = (spec.scenario === "missing-engine") ? 7 : 11;
       const cs = new Set(bundled.map((p) => p.components));
-      rec("icc-bundled-registered", rep.rejected.length === 0 && bundled.length >= need && cs.has(1) && cs.has(3) && cs.has(4), `${bundled.length} bundled profiles registered; rejected ${rep.rejected.length}; unavailable ${rep.missing.length}`);
+      const noResources = spec.scenario !== "main" && bundled.length === 0 && rep.missing.length > 0;
+      rec("icc-bundled-registered", noResources || (rep.rejected.length === 0 && bundled.length >= need && cs.has(1) && cs.has(3) && cs.has(4)), `${bundled.length} bundled profiles registered; rejected ${rep.rejected.length}; unavailable ${rep.missing.length}${noResources ? " (this scenario runs a bare copy of the exe without the resources folder)" : ""}`);
     } catch (e) { rec("icc-bundled-registered", false, String(e)); }
     const sc = spec.scenario ?? "main";
     if (spec.icc && sc !== "missing-engine" && sc !== "persist-check") {
@@ -425,7 +426,8 @@ async function scBehaviors(spec: Spec, rec: Rec, extra: Record<string, unknown>)
     await sleep(2500);
     rec("history-show-clicked", !!showBtn && !!target, target);
   }
-  const repBtn = btnByText("Report", q('[data-testid="history"]') ?? document);
+  const showRow = [...document.querySelectorAll('[data-testid="history"] tbody tr')].find((r) => r.getAttribute("data-output") === extra.showTarget) ?? q('[data-testid="history"]') ?? document;
+  const repBtn = btnByText("Report", showRow as ParentNode);
   repBtn?.click();
   await until(() => (q('[data-testid="report"]')?.textContent ?? "").includes("Source:"), 10000, "report modal").catch(() => {});
   rec("report-modal", (q('[data-testid="report"]')?.textContent ?? "").includes("unchanged after job"), (q('[data-testid="report"]')?.textContent ?? "").slice(0, 160));

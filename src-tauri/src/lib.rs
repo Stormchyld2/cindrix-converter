@@ -588,6 +588,11 @@ fn set_default_recipe(st: State<AppState>, id: Option<String>) -> Result<(), Str
 fn export_recipe(st: State<AppState>, id: String, path: String) -> Result<(), String> {
     let r = recipe_list(&st).recipes.into_iter().find(|r| r.recipe.id == id).ok_or("Unknown recipe")?;
     let text = serde_json::to_vec_pretty(&cindrix_core::recipes::to_export(&r.recipe)).map_err(s)?;
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(s)?;
+        }
+    }
     std::fs::write(path, text).map_err(s)
 }
 

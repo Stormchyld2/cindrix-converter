@@ -112,7 +112,7 @@ Run-Scenario -Name "behaviors" -TimeoutSec 600 -Spec @{
         try {
           $loc = $w.Document.Folder.Self.Path
           $items = @(); try { $items = @($w.Document.SelectedItems() | ForEach-Object { $_.Path }) } catch {}
-          if ($loc -ieq $dirOfTarget -or ($loc.TrimEnd('\') -ieq $dirOfTarget.TrimEnd('\'))) { $match = $loc; $sel = $items }
+          if ($loc -ieq $dirOfTarget -or ($loc.TrimEnd('\') -ieq $dirOfTarget.TrimEnd('\'))) { $match = $loc; $sel = @($sel) + @($items) }
         } catch {}
       }
       Write-Host "  history-show target: $target ; explorer folder: $match ; selected: $($sel -join ', ')"

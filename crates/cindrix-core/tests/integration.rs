@@ -693,8 +693,8 @@ fn a14_reports_are_machine_readable_and_honest() {
     assert_eq!(back.job_id, r.job_id);
     assert!(back.tool.ghostscript == gs::TESTED_VERSION);
     let md = r.to_markdown();
-    assert!(md.contains("Print readiness"));
-    assert!(md.contains("not certification"));
+    assert!(md.contains("1. Outcome") && md.contains("Independently verified"));
+    assert!(md.contains("is not evidence of standards compliance"));
     // successful conversion + unverifiable required item is never reported as verified
     assert_ne!(r.readiness, Readiness::Verified);
     assert_ne!(r.status, JobStatus::Succeeded);
