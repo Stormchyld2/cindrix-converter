@@ -182,31 +182,32 @@ Run-Scenario -Name "dragdrop" -TimeoutSec 150 -Spec $dragSpec -ScreenshotAtResul
   $form.Location = New-Object System.Drawing.Point(($b.Width - 180), 4)
   $lbl = New-Object System.Windows.Forms.Label; $lbl.Text = "drag source"; $lbl.Dock = "Fill"; $lbl.BackColor = [System.Drawing.Color]::Orange
   $form.Controls.Add($lbl)
-  $script:dropDone = $false
-  $lbl.Add_MouseDown({
-    $data = New-Object System.Windows.Forms.DataObject
-    $data.SetFileDropList((New-Object System.Collections.Specialized.StringCollection))
-    $sc = New-Object System.Collections.Specialized.StringCollection; $sc.AddRange([string[]]$dropFiles); $data.SetFileDropList($sc)
-    [void]$lbl.DoDragDrop($data, [System.Windows.Forms.DragDropEffects]::Copy)
-    $script:dropDone = $true
-  })
-  $step = 0
+  # NOTE: WinForms event handlers run in their own scope, so everything they use lives in $global:
+  $global:dd = @{ files = $dropFiles; lbl = $lbl; form = $form; step = 0; done = $false; err = ""; tx = $targetX; ty = $targetY; sx = ($form.Location.X + 80); sy = ($form.Location.Y + 25) }
   $timer = New-Object System.Windows.Forms.Timer; $timer.Interval = 60
-  $sx = $form.Location.X + 80; $sy = $form.Location.Y + 25
+  $global:dd.timer = $timer
   $timer.Add_Tick({
-    $script:step++
-    if ($script:step -eq 1) { [void][Win]::SetCursorPos($sx, $sy) }
-    elseif ($script:step -eq 4) { [Win]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero) }   # left down -> DoDragDrop starts
-    elseif ($script:step -gt 6 -and $script:step -le 36) {
-      $f = ($script:step - 6) / 30.0
-      [void][Win]::SetCursorPos([int]($sx + ($targetX - $sx) * $f), [int]($sy + ($targetY - $sy) * $f))
-    }
-    elseif ($script:step -eq 40) { [Win]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero) } # left up -> drop
-    elseif ($script:step -gt 60) { $timer.Stop(); $form.Close() }
+    try {
+      $d = $global:dd; $d.step++
+      if ($d.step -eq 1) { [void][Win]::SetCursorPos($d.sx, $d.sy) }
+      elseif ($d.step -eq 4) { [Win]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero) }          # left button down on the label
+      elseif ($d.step -eq 5) {
+        $sc = New-Object System.Collections.Specialized.StringCollection; $sc.AddRange([string[]]$d.files)
+        $data = New-Object System.Windows.Forms.DataObject; $data.SetFileDropList($sc)
+        [void]$d.lbl.DoDragDrop($data, [System.Windows.Forms.DragDropEffects]::Copy)           # blocks (nested loop) until the button is released
+        $d.done = $true
+      }
+      elseif ($d.step -gt 8 -and $d.step -le 38) {
+        $f = ($d.step - 8) / 30.0
+        [void][Win]::SetCursorPos([int]($d.sx + ($d.tx - $d.sx) * $f), [int]($d.sy + ($d.ty - $d.sy) * $f))
+      }
+      elseif ($d.step -eq 42) { [Win]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero) }          # left button up over the app = drop
+      elseif ($d.step -gt 70) { $d.timer.Stop(); $d.form.Close() }
+    } catch { $global:dd.err += "$_ " }
   })
   $form.Add_Shown({ $timer.Start() })
   [void]$form.ShowDialog()
-  Write-Host "  drag form finished; DoDragDrop returned: $script:dropDone"
+  Write-Host "  drag form finished; DoDragDrop returned: $($global:dd.done) errors: $($global:dd.err)"
 }
 
 if ($script:failures -contains "dragdrop") {
