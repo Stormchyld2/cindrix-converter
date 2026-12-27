@@ -1154,13 +1154,19 @@ fn open_path(path: String, reveal: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let mut c = std::process::Command::new("explorer.exe");
         if reveal && p.is_file() {
+            // The shell API selects the exact item; `explorer.exe /select,` was observed (probe workflow on a
+            // Windows runner) to open the folder without selecting anything. Fall back to it only if the API fails.
+            if reveal_with_shell_api(&p).is_ok() {
+                return Ok(());
+            }
+            let mut c = std::process::Command::new("explorer.exe");
             c.raw_arg(cindrix_core::naming::explorer_select_arg(&p.display().to_string()));
-        } else {
-            c.arg(&p);
+            // explorer returns exit code 1 even on success; do not wait
+            return spawn_detached(c);
         }
-        // explorer returns exit code 1 even on success; do not wait
+        let mut c = std::process::Command::new("explorer.exe");
+        c.arg(&p);
         spawn_detached(c)
     }
     #[cfg(not(windows))]
@@ -1168,6 +1174,45 @@ fn open_path(path: String, reveal: bool) -> Result<(), String> {
         let target = if reveal && p.is_file() { p.parent().map(|x| x.to_path_buf()).unwrap_or(p.clone()) } else { p.clone() };
         open_dir_plain(&target)
     }
+}
+
+/// Windows: open the file's folder with the file selected (`SHOpenFolderAndSelectItems`), on a short-lived
+/// apartment-threaded thread. Plain FFI to system DLLs; no extra crate.
+#[cfg(windows)]
+fn reveal_with_shell_api(path: &Path) -> Result<(), String> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(reserved: *mut c_void, flags: u32) -> i32;
+    }
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHParseDisplayName(name: *const u16, bind: *mut c_void, pidl: *mut *mut c_void, attrs: u32, out_attrs: *mut u32) -> i32;
+        fn SHOpenFolderAndSelectItems(folder: *const c_void, count: u32, items: *const *const c_void, flags: u32) -> i32;
+        fn ILFree(pidl: *mut c_void);
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    std::thread::spawn(move || {
+        // SAFETY: documented shell calls with a NUL-terminated UTF-16 path; the PIDL is freed after use.
+        unsafe {
+            CoInitializeEx(std::ptr::null_mut(), 2); // COINIT_APARTMENTTHREADED (S_FALSE if already initialised is fine)
+            let mut pidl: *mut c_void = std::ptr::null_mut();
+            let mut attrs = 0u32;
+            let hr = SHParseDisplayName(wide.as_ptr(), std::ptr::null_mut(), &mut pidl, 0, &mut attrs);
+            if hr != 0 || pidl.is_null() {
+                return Err(format!("SHParseDisplayName failed (0x{:08x})", hr as u32));
+            }
+            let hr = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
+            ILFree(pidl);
+            if hr != 0 {
+                return Err(format!("SHOpenFolderAndSelectItems failed (0x{:08x})", hr as u32));
+            }
+            Ok(())
+        }
+    })
+    .join()
+    .map_err(|_| "shell thread panicked".to_string())?
 }
 
 fn open_dir_plain(target: &Path) -> Result<(), String> {
