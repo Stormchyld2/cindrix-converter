@@ -14,46 +14,19 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - name: Install veraPDF and inventory it
+      - name: Dump veraPDF notices
         shell: pwsh
         run: |
-          $out = ./scripts/install-verapdf.ps1
-          $out | Write-Host
-          $d = "C:\verapdf"
-          "=== top level"; Get-ChildItem $d | Select-Object Name, Length | Format-Table | Out-String
-          "=== total size MB: " + [math]::Round((Get-ChildItem $d -Recurse -File | Measure-Object Length -Sum).Sum / 1MB, 1)
-          "=== licence-like files"; Get-ChildItem $d -Recurse -File | Where-Object { $_.Name -match "licen[cs]e|notice|copying|readme" } | ForEach-Object { $_.FullName.Substring($d.Length) + "  " + $_.Length }
-          "=== jars"; Get-ChildItem $d -Recurse -Filter *.jar | ForEach-Object { $_.FullName.Substring($d.Length) + "  " + $_.Length }
+          $null = ./scripts/install-verapdf.ps1
           Add-Type -AssemblyName System.IO.Compression.FileSystem
-          "=== per-jar manifest licence hints and embedded licence files"
-          foreach ($j in Get-ChildItem $d -Recurse -Filter *.jar) {
-            try {
-              $z = [IO.Compression.ZipFile]::OpenRead($j.FullName)
-              $hits = $z.Entries | Where-Object { $_.FullName -match "^META-INF/(LICEN[CS]E|NOTICE|COPYING)" -or $_.FullName -match "(?i)^(LICEN[CS]E|NOTICE)" }
-              $mf = $z.Entries | Where-Object { $_.FullName -eq "META-INF/MANIFEST.MF" } | Select-Object -First 1
-              $lic = ""
-              if ($mf) { $sr = New-Object IO.StreamReader($mf.Open()); $t = $sr.ReadToEnd(); $sr.Close(); $lic = ($t -split "`n" | Where-Object { $_ -match "Bundle-License|Implementation-Vendor:|Bundle-SymbolicName|Implementation-Title" }) -join " | " }
-              "$($j.Name): files=[$(($hits | ForEach-Object { $_.FullName }) -join ', ')] mf=[$lic]"
-              $z.Dispose()
-            } catch { "$($j.Name): error $($_.Exception.Message)" }
+          $z = [IO.Compression.ZipFile]::OpenRead("C:\verapdf\bin\cli-1.30.4.jar")
+          "=== top-level package dirs (2 levels)"
+          $z.Entries | ForEach-Object { ($_.FullName -split "/")[0..1] -join "/" } | Sort-Object -Unique | Select-Object -First 120
+          foreach ($n in "META-INF/NOTICE.txt","META-INF/NOTICE","META-INF/NOTICE-tools.txt","META-INF/NOTICE.md","META-INF/LICENSE.txt","META-INF/LICENSE","META-INF/LICENSE.md") {
+            $e = $z.Entries | Where-Object { $_.FullName -eq $n } | Select-Object -First 1
+            "===== $n ($($e.Length) bytes)"
+            $sr = New-Object IO.StreamReader($e.Open()); $t = $sr.ReadToEnd(); $sr.Close()
+            if ($n -match "NOTICE") { $t } else { ($t -split "`n" | Select-Object -First 6) -join "`n" }
           }
-          "=== verapdf.bat"; Get-Content C:\verapdf\verapdf.bat -ErrorAction SilentlyContinue | Select-Object -First 40
-      - name: Temurin JRE metadata and licence files
-        shell: pwsh
-        run: |
-          $meta = Invoke-RestMethod "https://api.adoptium.net/v3/assets/latest/21/hotspot?architecture=x64&image_type=jre&os=windows&vendor=eclipse"
-          $b = $meta[0].binary.package
-          "release: $($meta[0].release_name)  file: $($b.name)  size: $($b.size)  sha256: $($b.checksum)  link: $($b.link)"
-          Invoke-WebRequest $b.link -OutFile C:\jre.zip -UseBasicParsing
-          "downloaded sha256: " + (Get-FileHash C:\jre.zip -Algorithm SHA256).Hash.ToLower()
-          Expand-Archive C:\jre.zip C:\jre-x -Force
-          $root = (Get-ChildItem C:\jre-x | Select-Object -First 1).FullName
-          "=== jre top"; Get-ChildItem $root | Select-Object Name | Format-Table | Out-String
-          "=== jre legal"; Get-ChildItem "$root\legal" -Recurse -File | Select-Object -First 30 | ForEach-Object { $_.FullName.Substring($root.Length) }
-          "=== java -version"; & "$root\bin\java.exe" -version 2>&1
-          "=== source offer hints"; Get-Content "$root\release"
-          "=== run veraPDF with ONLY this JRE (no system java on PATH)"
-          $env:JAVA_HOME = $root
-          $env:PATH = ($env:PATH -split ";" | Where-Object { $_ -notmatch "(?i)java|jdk|temurin|hostedtoolcache" }) -join ";"
-          (Get-Command java -ErrorAction SilentlyContinue) -eq $null
-          & C:\verapdf\verapdf.bat --version 2>&1
+          "=== all META-INF entries"; $z.Entries | Where-Object { $_.FullName -like "META-INF/*" -and $_.FullName -notlike "*/*/*" } | ForEach-Object { $_.FullName } | Select-Object -First 80
+          "=== maven poms in jar"; $z.Entries | Where-Object { $_.FullName -like "META-INF/maven/*/pom.properties" } | ForEach-Object { $_.FullName }
