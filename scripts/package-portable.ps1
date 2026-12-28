@@ -28,6 +28,15 @@ Copy-Item (Join-Path $root "docs\ICC-PROFILES.md") (Join-Path $out "licenses\ICC
 Copy-Item (Join-Path $root "THIRD-PARTY-NOTICES.md") (Join-Path $out "licenses\THIRD-PARTY-NOTICES.md")
 # Cargo licence inventory (names/versions/licences of the Rust crates compiled into the exe)
 if (Test-Path (Join-Path $root "portable-licenses.txt")) { Copy-Item (Join-Path $root "portable-licenses.txt") (Join-Path $out "licenses\Rust-and-npm-dependencies.txt") }
+# optional independent PDF/A validator (veraPDF under MPL-2.0 + unmodified Temurin JRE), staged by fetch-validator.ps1
+$valInfo = $null
+if (Test-Path (Join-Path $root "validators\verapdf\verapdf.bat")) {
+  Copy-Item -Recurse (Join-Path $root "validators") (Join-Path $out "validators")
+  $vl = Join-Path $out "licenses\validators"; New-Item -ItemType Directory $vl | Out-Null
+  Copy-Item (Join-Path $root "validators\licenses\*") $vl
+  Copy-Item (Join-Path $root "docs\VALIDATORS.md") (Join-Path $out "licenses\VALIDATORS.md")
+  $valInfo = Get-Content (Join-Path $root "validators\licenses\PROVENANCE.json") -Raw | ConvertFrom-Json
+}
 New-Item -ItemType Directory (Join-Path $out "CindrixData") | Out-Null
 Set-Content (Join-Path $out "CindrixData\README.txt") "Cindrix Converter keeps its settings, history, reports and ICC library here (JSON files). Delete this folder's contents to reset the app. Nothing is sent anywhere."
 $gsInfo = Get-Content (Join-Path $root "ghostscript\BUNDLE-INFO.json") -Raw | ConvertFrom-Json
@@ -35,6 +44,7 @@ $gsInfo = Get-Content (Join-Path $root "ghostscript\BUNDLE-INFO.json") -Raw | Co
   app = "Cindrix Converter"; version = $Version; sourceCommit = $Commit; workflowRun = $RunUrl
   builtUtc = (Get-Date).ToUniversalTime().ToString("o")
   ghostscript = @{ version = $gsInfo.version; installer = $gsInfo.installer; installerSha256 = $gsInfo.sha256; source = $gsInfo.source }
+  validators = $valInfo
   note = "Private personal-use build. Not for redistribution (contains Ghostscript, AGPL-3.0)."
 } | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $out "BUILD-INFO.json")
 @"
@@ -52,7 +62,7 @@ CINDRIX CONVERTER - portable build for personal use (Windows 10/11, 64-bit)
 4. Windows SmartScreen may warn about an unsigned app: choose 'More info' > 'Run anyway' (this build is not code-signed).
 5. First use: Settings > Engine should show Ghostscript $($gsInfo.version) (bundled). In ICC & Color import your printer's CMYK profile,
    then choose a printer profile on the Convert screen, add PDFs, choose an output folder and press Convert.
-6. Results are never 'certified': PDF/X output is reported UNVERIFIED unless you validate it independently.
+6. Results are never 'certified': PDF/X output is reported UNVERIFIED unless you validate it independently. PDF/A output is checked by the bundled veraPDF (validators folder; it validates PDF/A only, never PDF/X).
 7. Source PDFs are never modified. To uninstall, delete the folder.
 
 See BUILD-INFO.json for the exact source commit and licences\ for third-party notices (Ghostscript is AGPL-3.0).

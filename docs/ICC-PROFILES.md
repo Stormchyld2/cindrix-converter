@@ -53,3 +53,12 @@ The application never substitutes one printing condition for another silently: a
 
 ## 5. Tests (real engine)
 `c06_every_bundled_profile_converts_and_its_exact_bytes_are_the_output_intent`: each registered profile is used for a real conversion of a mixed RGB/CMYK/gray fixture (X-4 for CMYK, PDF/A-2b for RGB and gray); the SHA-256 of the profile found in the output intent equals the SHA-256 of the selected profile, and no RGB survives a CMYK conversion. `c06_incompatible_profile_configurations_are_rejected_before_any_conversion` and the unit tests in `iccbundle.rs` cover registration, tamper rejection, idempotence and filtering.
+
+
+## FOGRA51 and FOGRA52: accepted redistribution limitation (owner decision 2026-12-28)
+The original ECI profiles are **not bundled** and will not be without written redistribution permission from ECI. This is a licensing limitation, not a defect of the conversion engine. The app stays compatible with them:
+
+1. Download `PSOcoated_v3.icc` (FOGRA51) and/or `PSOuncoated_v3_FOGRA52.icc` (FOGRA52) yourself from the ECI/Fogra pages (see the ICC registry entries above).
+2. In the app open **ICC & Color → Import profile…** and choose the file, or use the system-profile scan on the same screen if the profile is already installed on this computer. The profile is copied into `CindrixData\icc` by SHA-256; the original is not modified.
+3. The app identifies a profile only from the description embedded in the file. A profile imported as FOGRA51 is reported as FOGRA51; FOGRA39 (ISO Coated v2) and FOGRA29 (PSO Uncoated) are different printing conditions and are never presented or matched as equivalents. A printer profile that names FOGRA51/52 keeps its exact-condition warning until the matching profile is selected.
+4. Importing is manual; nothing is downloaded by the app.

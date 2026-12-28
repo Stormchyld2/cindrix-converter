@@ -1,3 +1,4 @@
+import { fograMismatch } from "./printcondition";
 import { api, applyPreset, onDone, onProgress } from "./api";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type * as T from "./types";
@@ -170,7 +171,9 @@ export function configWarnings(): string[] {
   const icc = opts().icc;
   const hint = prn?.iccHint ?? "";
   if (prn && icc && hint) {
-    const keys = ["GRACoL", "SWOP", "FOGRA", "CRPC", "sRGB"].filter((k) => hint.toLowerCase().includes(k.toLowerCase()));
+    const exact = fograMismatch(hint, `${icc.meta?.name ?? ""} ${icc.description} ${icc.meta?.printingCondition ?? ""}`);
+    if (exact) out.push(`${prn.name}: ${exact} Confirm this choice with the printer.`);
+    const keys = ["GRACoL", "SWOP", "CRPC", "sRGB"].filter((k) => hint.toLowerCase().includes(k.toLowerCase()));
     const sel = `${icc.meta?.name ?? ""} ${icc.description} ${icc.meta?.printingCondition ?? ""}`.toLowerCase();
     if (keys.length && !keys.some((k) => sel.includes(k.toLowerCase()))) {
       out.push(`${prn.name} names “${hint}”, but the selected ICC profile is “${icc.meta?.name || icc.description}”. The app does not substitute a printing condition silently: confirm this choice with the printer.`);

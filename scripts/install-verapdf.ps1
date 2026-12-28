@@ -11,7 +11,7 @@ $urls = @("https://software.verapdf.org/releases/verapdf-installer.zip", "https:
 $ok = $false
 foreach ($u in $urls) { try { Write-Host "Downloading $u"; Invoke-WebRequest -Uri $u -OutFile $zip -UseBasicParsing; $ok = $true; break } catch { Write-Host "failed: $($_.Exception.Message)" } }
 if (-not $ok) { throw "veraPDF installer could not be downloaded from any known URL" }
-Write-Host ("installer zip sha256: " + (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower())
+Write-Output ("installer zip sha256: " + (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower())
 Expand-Archive $zip -DestinationPath $work -Force
 $jar = Get-ChildItem $work -Recurse -Filter "verapdf-izpack-installer-*.jar" | Select-Object -First 1
 if (-not $jar) { throw "installer jar not found in the archive" }

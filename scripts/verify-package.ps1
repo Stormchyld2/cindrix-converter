@@ -18,6 +18,7 @@ Check "zip entries all readable (CRC verified while inflating)" ($bad -eq 0) "$(
 $need = @("CindrixConverter/CindrixConverter.exe", "CindrixConverter/ghostscript/bin/gswin64c.exe", "CindrixConverter/ghostscript/bin/gsdll64.dll",
   "CindrixConverter/ghostscript/lib/", "CindrixConverter/ghostscript/Resource/", "CindrixConverter/ghostscript/iccprofiles/", "CindrixConverter/ghostscript/doc/COPYING",
   "CindrixConverter/licenses/Ghostscript-AGPL-3.0.txt", "CindrixConverter/licenses/THIRD-PARTY-NOTICES.md", "CindrixConverter/licenses/ICC-PROFILES.md", "CindrixConverter/icc/MANIFEST.json", "CindrixConverter/icc/GRACoL2006_Coated1v2.icc", "CindrixConverter/icc/SWOP2006_Coated3v2.icc", "CindrixConverter/icc/ISOcoated_v2_eci.icc", "CindrixConverter/icc/CindrixGrayGamma22.icc", "CindrixConverter/icc/sRGB2014.icc", "CindrixConverter/icc/eciRGB_v2.icc", "CindrixConverter/icc/licenses/IDEAlliance.txt", "CindrixConverter/icc/licenses/ECI-Heidelberg.txt", "CindrixConverter/README-START-HERE.txt", "CindrixConverter/BUILD-INFO.json", "CindrixConverter/CindrixData/README.txt")
+$need += @("CindrixConverter/validators/verapdf/verapdf.bat", "CindrixConverter/validators/verapdf/bin/", "CindrixConverter/validators/jre/bin/java.exe", "CindrixConverter/validators/jre/legal/", "CindrixConverter/validators/licenses/PROVENANCE.json", "CindrixConverter/validators/licenses/veraPDF-LICENSE-MPL-2.0.txt", "CindrixConverter/licenses/validators/PROVENANCE.json", "CindrixConverter/licenses/validators/veraPDF-LICENSE-MPL-2.0.txt", "CindrixConverter/licenses/VALIDATORS.md")
 foreach ($n in $need) { Check "contains $n" ([bool]($names | Where-Object { $_ -eq $n -or ($n.EndsWith("/") -and $_.StartsWith($n)) } | Select-Object -First 1)) }
 Check "no source/dev files shipped" (-not ($names | Where-Object { $_ -match "\.(rs|ts|svelte|pdb)$|node_modules|/target/|\.env" } | Select-Object -First 1))
 
@@ -30,6 +31,18 @@ $info = Get-Content (Join-Path $app "BUILD-INFO.json") -Raw | ConvertFrom-Json
 Check "BUILD-INFO names a 40-char source commit" ($info.sourceCommit -match "^[0-9a-f]{40}$") $info.sourceCommit
 $ver = & $gs --version
 Check "bundled Ghostscript runs from the extracted folder" ($LASTEXITCODE -eq 0 -and $ver -eq $info.ghostscript.version) "version $ver"
+# the bundled validator must run with ONLY the bundled runtime (no Java from the system)
+$jre = Join-Path $app "validators\jre"
+$sysPath = ($env:PATH -split ";" | Where-Object { $_ -and $_ -notmatch "(?i)java|jdk|jre|temurin|hostedtoolcache" }) -join ";"
+$savedPath = $env:PATH; $savedJH = $env:JAVA_HOME
+$env:JAVA_HOME = $null; $env:PATH = $sysPath
+Check "no system java is visible for the validator test" ($null -eq (Get-Command java -ErrorAction SilentlyContinue))
+$env:PATH = "$jre\bin;$sysPath"
+$vv = & (Join-Path $app "validators\verapdf\verapdf.bat") --version 2>&1 | Select-Object -First 1
+Check "bundled veraPDF runs from the extracted folder with the bundled Java only" ($LASTEXITCODE -eq 0 -and "$vv" -match "veraPDF") "$vv"
+$jv = & (Join-Path $jre "bin\java.exe") -version 2>&1 | Select-Object -First 1
+Check "bundled Java is Temurin" ("$jv" -match "openjdk") "$jv"
+$env:PATH = $savedPath; $env:JAVA_HOME = $savedJH
 $sig = (Get-AuthenticodeSignature $exe).Status
 Write-Host "Authenticode status of the exe: $sig (unsigned is expected)"
 Write-Host ("exe size: {0:N0} bytes; sha256 {1}" -f (Get-Item $exe).Length, (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower())

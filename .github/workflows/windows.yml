@@ -48,6 +48,10 @@ jobs:
         shell: pwsh
         run: ./scripts/fetch-ghostscript.ps1
 
+      - name: Fetch and verify the optional validator bundle (veraPDF under MPL-2.0 + Temurin JRE; private build input, git-ignored)
+        shell: pwsh
+        run: ./scripts/fetch-validator.ps1 2>&1 | Tee-Object evidence\validator-fetch.txt
+
       - name: Frontend checks
         shell: pwsh
         run: |
@@ -84,6 +88,22 @@ jobs:
       - name: Verify the ZIP (integrity, contents, bundled engine, runtime DLLs)
         shell: pwsh
         run: ./scripts/verify-package.ps1 -Zip portable\CindrixConverter-portable-win-x64.zip -ExtractTo C:\Temp\pkgcheck | Tee-Object evidence\package-verification.txt
+
+      - name: Validator from the EXTRACTED package against real veraPDF verdicts (PDF/A-1b, 2b, 3b; positive and negative; bundled Java only)
+        shell: pwsh
+        env:
+          CINDRIX_GS_ROOT: ${{ github.workspace }}\ghostscript
+          CINDRIX_REQUIRE_GS: "1"
+          CINDRIX_VERAPDF: C:\Temp\pkgcheck\CindrixConverter\validators\verapdf\verapdf.bat
+          CINDRIX_REQUIRE_VERAPDF: "1"
+        run: |
+          # no Java anywhere on the machine's PATH: the adapter must use validators\jre
+          $env:JAVA_HOME = $null
+          $env:PATH = ($env:PATH -split ";" | Where-Object { $_ -and $_ -notmatch "(?i)java|jdk|jre|temurin|hostedtoolcache\\Java" }) -join ";"
+          if (Get-Command java -ErrorAction SilentlyContinue) { throw "a system java is still visible" }
+          cargo test -p cindrix-core --release a05_verapdf -- --nocapture --test-threads=1 2>&1 | Tee-Object evidence\verapdf-packaged-test.txt
+          if ($LASTEXITCODE -ne 0) { throw "validator test from the extracted package failed" }
+          cargo test -p cindrix-core --release validator_fails_closed -- --nocapture --test-threads=1 2>&1 | Tee-Object -Append evidence\verapdf-packaged-test.txt
 
       - name: Native scenarios on the PACKAGED app (extracted ZIP, spaced and non-ASCII paths)
         id: native

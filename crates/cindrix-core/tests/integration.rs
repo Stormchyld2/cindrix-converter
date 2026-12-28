@@ -1342,3 +1342,23 @@ fn p3_a_220_page_publication_converts_completely_and_quickly() {
     eprintln!("220-page publication: {secs:.1} s, phases {:?}", r.phase_ms);
     assert!(secs < 240.0, "{secs} s");
 }
+
+#[test]
+fn validator_fails_closed_when_it_cannot_execute() {
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("images.pdf");
+    let mut o = ConversionOptions { standard: OutputStandard::PdfA1b, color_mode: ColorMode::Rgb, icc: Some(rgb_icc()), preserve_transparency: false, strict: false, allow_unverified_output: true, ..Default::default() };
+    o.allow_unverified_output = true;
+    let mut spec = job(&e, &input, o);
+    // a validator that is configured but cannot start must never be treated as a pass
+    spec.verapdf = Some(e.fx.join("no-such-validator").join("verapdf.bat"));
+    let r = run(g, &spec);
+    let ind = check(&r, "out.independent");
+    assert_eq!(ind.status, S::CannotVerify, "{:?}", ind);
+    assert!(ind.reason.contains("NOT verified"), "{}", ind.reason);
+    assert_ne!(r.readiness, cindrix_core::report::Readiness::Verified);
+    assert!(r.validator.is_none());
+    let v = r.verdict();
+    assert!(!v.independently_verified && v.unverified_compliance);
+}

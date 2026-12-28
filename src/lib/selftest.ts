@@ -18,6 +18,7 @@ interface Spec {
   badDir?: string;
   gsPath?: string;
   mixed?: string;
+  expectValidator?: boolean;
   expect?: { suffix?: string; concurrency?: number; standard?: string; outputDir?: string; tac?: number | null };
 }
 type Step = { step: string; ok: boolean; detail?: string };
@@ -54,6 +55,13 @@ export async function selftestRun() {
     rec("webview", true, `${app.info!.webview} on ${app.info!.platform}`);
     rec("engine-status", true, app.engine?.ok ? `${app.engine.engine!.version} ${app.engine.engine!.origin} ${app.engine.engine!.exe}` : `unavailable: ${app.engine?.error}`);
     rec("data-dir", true, app.info!.dataDir);
+    try {
+      const vs = await api.validatorStatus();
+      extra.validator = vs;
+      if (spec.expectValidator) {
+        rec("validator-bundled-available", vs.available && vs.origin === "bundled" && vs.java.startsWith("bundled") && (vs.version ?? "").includes("veraPDF"), `${vs.version} origin=${vs.origin} java=${vs.java} ${vs.error ?? ""}`);
+      }
+    } catch (e) { rec("validator-bundled-available", !spec.expectValidator, String(e)); }
     try {
       const wi = await api.windowInfo();
       extra.window = wi;

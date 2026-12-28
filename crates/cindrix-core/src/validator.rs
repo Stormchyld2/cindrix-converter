@@ -49,6 +49,14 @@ pub fn bundled_jre(cli: &Path) -> Option<PathBuf> {
 fn command(cli: &Path) -> Command {
     let mut c = Command::new(cli);
     if let Some(j) = bundled_jre(cli) {
+        // verapdf.bat starts plain `java` (it ignores JAVA_HOME), so the bundled runtime must come first on PATH
+        let mut paths = vec![j.join("bin")];
+        if let Some(p) = std::env::var_os("PATH") {
+            paths.extend(std::env::split_paths(&p));
+        }
+        if let Ok(joined) = std::env::join_paths(paths) {
+            c.env("PATH", joined);
+        }
         c.env("JAVA_HOME", j);
     }
     c
@@ -85,7 +93,14 @@ pub fn status(app_dir: &Path, custom: Option<&Path>) -> ValidatorStatus {
 pub fn version(cli: &Path) -> Result<String> {
     let o = command(cli).arg("--version").stdin(Stdio::null()).output().map_err(|e| format!("cannot start veraPDF: {e}"))?;
     let t = String::from_utf8_lossy(&o.stdout);
-    Ok(t.lines().find(|l| l.to_lowercase().contains("verapdf")).unwrap_or("veraPDF").trim().to_string())
+    match t.lines().find(|l| l.to_lowercase().contains("verapdf")) {
+        Some(l) if o.status.success() => Ok(l.trim().to_string()),
+        _ => Err(format!(
+            "veraPDF did not report a version (exit {:?}): {}",
+            o.status.code(),
+            String::from_utf8_lossy(&o.stderr).lines().take(2).collect::<Vec<_>>().join(" | ")
+        )),
+    }
 }
 
 pub fn run_verapdf(cli: &Path, pdf: &Path, std: OutputStandard) -> Result<ValidatorResult> {

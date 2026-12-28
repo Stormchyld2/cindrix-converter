@@ -81,7 +81,7 @@ $tempBefore = @(Get-ChildItem $env:TEMP -Filter "cindrix-*" -ErrorAction Silentl
 
 # 1. main flow (also the screenshot of the finished UI)
 Run-Scenario -Name "main" -TimeoutSec 400 -ScreenshotAtResult -Spec @{
-  inputs = @("$srcA", "$fx\geometry_mixed.pdf", "$fx\images.pdf"); outDir = "$work\main\out ü"; icc = $icc; hold = 15000
+  inputs = @("$srcA", "$fx\geometry_mixed.pdf", "$fx\images.pdf"); outDir = "$work\main\out ü"; icc = $icc; hold = 15000; expectValidator = (Test-Path (Join-Path $AppDir "validators\verapdf\verapdf.bat"))
   expectReject = @("geometry_mixed.pdf", "images.pdf") }
 
 # 2. missing engine: an exe copy with NO ghostscript folder beside it

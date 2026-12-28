@@ -19,7 +19,7 @@ Run `cargo license` / `npm ls` for the full tree.
 
 ## Test-only tools (never bundled)
 
-veraPDF (open source; exact licence not re-verified, see docs/VALIDATORS.md) is downloaded by the CI workflow only to validate PDF/A test outputs. It is not part of the application or the portable ZIP. pypdf (BSD-3-Clause) is used by CI only for an independent page-box comparison.
+veraPDF 1.30.4 is the independent PDF/A validator shipped in `validators/verapdf` of the private portable build (PDF/A only, never PDF/X); see the bundled-validator section below. The CI also installs it separately for tests. pypdf (BSD-3-Clause) is used by CI only for an independent page-box comparison.
 
 ## Microsoft components
 
@@ -28,3 +28,8 @@ The application executable links the C runtime statically. The Microsoft Visual 
 
 ## Bundled ICC profiles (Phase 3)
 The portable build contains the redistributable ICC profiles listed in `docs/ICC-PROFILES.md` and `resources/icc/MANIFEST.json` (name, SHA-256, source and licence per profile), with the licence texts in `licenses/`. They are copied unmodified. They are not printer approvals. FOGRA51 and FOGRA52 are not included because their redistribution terms were not established.
+
+## Bundled PDF/A validator (owner-approved 2026-12-28)
+- **veraPDF 1.30.4** (veraPDF Consortium), command line only, unmodified, used under the **Mozilla Public License 2.0** (veraPDF is offered under GPLv3+ or MPLv2+; the MPL option is used). Licence text: `licenses/validators/veraPDF-LICENSE-MPL-2.0.txt`. Source code: https://github.com/veraPDF (veraPDF-apps and veraPDF-library, release 1.30.4). The shaded jar contains third-party components (Jackson, Rhino, Eclipse JAXB, jcommander, XML resolver, StAX utilities, javax.activation and others); their notices are in `licenses/validators/veraPDF-jar-*`.
+- **Eclipse Temurin 21 JRE** (Eclipse Adoptium), unmodified, GPL-2.0 with the Classpath Exception; licence and notices inside `validators/jre/legal` and `validators/jre/NOTICE`. Source for the exact build: the repositories named in `validators/jre/release` (https://github.com/adoptium/jdk21u and https://github.com/adoptium/temurin-build); on request the owner can obtain a copy of the corresponding source from those repositories. Exact release, file and SHA-256: `licenses/validators/PROVENANCE.json`.
+- Cindrix Converter runs these only as a separate child process and does not link them.
