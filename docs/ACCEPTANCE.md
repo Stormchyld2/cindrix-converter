@@ -174,3 +174,39 @@ Classes: **V** = implemented and verified (evidence named); **O** = implemented,
 | veraPDF is not a PDF/X validator | **V** | Flavours are PDF/A only; PDF/X stays **Unverified** and no wording claims otherwise. |
 | FOGRA51/FOGRA52 not bundled; manual import and system scan | **B (accepted licensing limitation, not an engine defect)** | `ICC-PROFILES.md` has import instructions. Matching is exact: a printer naming FOGRA51 or FOGRA52 warns for FOGRA39, FOGRA29 or any unidentified profile (`printcondition.ts`, unit tests). Real FOGRA51/52 files were not available here, so import of those two files was not exercised. |
 | Private-repository guard | Released by the owner 2026-12-29 | Removed from the workflow. The repository is public, so artifacts are downloadable by signed-in GitHub users. No release was created. |
+
+## Owner Acceptance Remediation Package 01 (CV-AT-001 to CV-AT-022)
+
+Implementation commit `6842cbb0221315b9fc3039499c6cec7a3af8f817` (workflow run 52599995993). Root causes, decisions and
+disclosures: `docs/REMEDIATION-01.md`. The owner's `Fantasy-Chapter-01.pdf` was not available; the representative fixture
+reproduces the mechanism, not the owner's numbers. "Verified" below means Rust tests plus Linux UI scenarios plus the
+native Windows run of the packaged app (core tests 39 + 50, the packaged-app scenarios, the listed UI steps). Items that
+need a human looking at a real display stay owner checks. Nothing here is a publisher-acceptance or PDF/X compliance claim.
+
+| ID | Disposition | Evidence |
+|---|---|---|
+| 001 | Fixed | selftest `settings-validator-text-current` (Windows PASS) |
+| 002, 003 | Fixed (layout rules); visual confirmation is an owner check | CSS grid/wrapping; Windows `layout:*` and `layout-900px:*` steps |
+| 004 | Fixed; owner check on the real window | `.issues`/`.banner` bounded and scrollable |
+| 005 | Fixed | planned categories read "Will be corrected automatically" |
+| 006 | Fixed | box findings use authorised target / actual output; repairs list original, target and raw output |
+| 007 | Fixed | unit test `black_text_distinguishes_...` |
+| 008 | Fixed | `againstConfig` marking, section note, report note |
+| 009 | Fixed | one classifier for the check and the listed messages |
+| 010 | Fixed; owner check on the real window | comparison footer layout |
+| 011 | Fixed; owner visual confirmation pending | `previewscale.test.ts`, `cv_at_011_...`, Windows `preview-fit-1to1` (bitmap = device pixels) |
+| 012 | Fixed | profile audit table in REMEDIATION-01, `presets` tests, `effective_ppi_check` tests, Windows `profile-*` steps |
+| 013 | Fixed | `cv_at_013_to_018_...`, Windows `incompatible-profile-detected-before-convert`, `generic-pdf-accepts-pdfa` |
+| 014 | Fixed | `src.config` check in source preflight (same test) |
+| 015 | Fixed | validation reason text (same test) |
+| 016 | Audited, documented, not expanded | REMEDIATION-01 |
+| 017 | Fixed | `configRejected` and state `configurationRejected` (same test) |
+| 018 | Fixed | validation outcomes and states (same test) |
+| 019 | Fixed | in-app report, Markdown/PDF/JSON export, `cv_at_019_...` (export dialogs are an owner check) |
+| 020 | Fixed | `cv_at_020_...`; 220-page comparison phase 4.0 s vs 3.7 s baseline |
+| 021 | Fixed | four unit tests in `image_check_tests`; the owner's 11 to 11 pairing was not reproduced exactly |
+| 022 | Fixed | evidence strings name page, image, sizes, ppi, expected and reason |
+
+Known limitations: drag and drop from Explorer remains an owner check (the runner cannot perform it); uniform shifts below
+2 pt are not flagged and shifts between 2 and about 3.6 pt are caught only where the second look is triggered; PDF/X stays
+Unverified; FOGRA51/52 are not bundled.
