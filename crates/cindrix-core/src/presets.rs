@@ -51,6 +51,9 @@ pub struct PrinterProfile {
     pub min_ppi_gray: Option<u32>,
     pub min_ppi_mono: Option<u32>,
     pub max_ppi: Option<u32>,
+    /// True when the publisher states the maximum as a requirement; false when it is only a recommendation.
+    #[serde(default)]
+    pub max_ppi_enforced: bool,
     pub tac_limit: Option<f32>,
     pub small_text_k_only_pt: Option<f32>,
     pub embed_fonts: bool,
@@ -87,11 +90,86 @@ impl PrinterProfile {
         o.convert_spot_colors = self.forbid_spot_colors;
         if let Some(r) = self.min_ppi_color {
             o.min_effective_ppi_warn = r;
+            o.compression.color.resolution = r;
+        }
+        if let Some(r) = self.min_ppi_gray {
+            o.min_effective_ppi_gray = r;
+            o.compression.gray.resolution = r;
+        }
+        if let Some(r) = self.min_ppi_mono {
+            o.min_effective_ppi_mono = r;
+            o.compression.mono.resolution = r;
+        }
+        o.max_effective_ppi_warn = self.max_ppi.unwrap_or(0);
+        o.max_effective_ppi_enforced = self.max_ppi.is_some() && self.max_ppi_enforced;
+        if o.compression != crate::options::Compression::for_preset(o.compression.preset) {
+            o.compression.preset = crate::options::CompressionPreset::Custom;
         }
         o.preserve_trim_bleed = true;
         if let Some(b) = self.bleed_outer_in {
             o.bleed_inches = b;
         }
+    }
+}
+
+/// A setting whose current value differs from what the selected profile sets.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Deviation {
+    pub setting: String,
+    pub profile_value: String,
+    pub current_value: String,
+}
+
+fn flatten(prefix: &str, v: &serde_json::Value, out: &mut Vec<(String, String)>) {
+    match v {
+        serde_json::Value::Object(m) => {
+            for (k, x) in m {
+                flatten(&if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") }, x, out);
+            }
+        }
+        x => out.push((prefix.to_string(), x.to_string().trim_matches('"').to_string())),
+    }
+}
+
+fn setting_label(key: &str) -> String {
+    let known = [
+        ("standard", "Output standard"),
+        ("colorMode", "Colour mode"),
+        ("embedAllFonts", "Embed all fonts"),
+        ("preserveTransparency", "Preserve transparency"),
+        ("tacLimit", "Total ink limit"),
+        ("checkBlackText", "Small black text check"),
+        ("smallTextPt", "Small text size (pt)"),
+        ("convertSpotColors", "Convert spot colours"),
+        ("minEffectivePpiWarn", "Minimum effective ppi (colour)"),
+        ("minEffectivePpiGray", "Minimum effective ppi (grayscale)"),
+        ("minEffectivePpiMono", "Minimum effective ppi (monochrome)"),
+        ("maxEffectivePpiWarn", "Maximum effective ppi"),
+        ("maxEffectivePpiEnforced", "Maximum ppi required"),
+        ("bleedInches", "Bleed (in)"),
+        ("preserveTrimBleed", "Preserve trim and bleed"),
+        ("compression.preset", "Image compression preset"),
+        ("compression.color.resolution", "Colour image target ppi"),
+        ("compression.gray.resolution", "Grayscale image target ppi"),
+        ("compression.mono.resolution", "Monochrome image target ppi"),
+    ];
+    known.iter().find(|(k, _)| *k == key).map(|(_, l)| l.to_string()).unwrap_or_else(|| key.to_string())
+}
+
+impl PrinterProfile {
+    /// Settings the owner has changed away from this profile's values (what "Restore profile defaults" would revert).
+    pub fn deviations(&self, current: &ConversionOptions) -> Vec<Deviation> {
+        let mut want = current.clone();
+        self.apply_to(&mut want);
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        flatten("", &serde_json::to_value(&want).unwrap_or_default(), &mut a);
+        flatten("", &serde_json::to_value(current).unwrap_or_default(), &mut b);
+        a.into_iter()
+            .zip(b)
+            .filter(|(x, y)| x.1 != y.1)
+            .map(|(x, y)| Deviation { setting: setting_label(&x.0), profile_value: x.1, current_value: y.1 })
+            .collect()
     }
 }
 
@@ -150,7 +228,11 @@ impl PrinterProfile {
             }
         }
         if let Some(x) = self.max_ppi {
-            add("Maximum image resolution", format!("{x} ppi"), Level::Enforced);
+            add(
+                if self.max_ppi_enforced { "Maximum image resolution" } else { "Maximum image resolution (recommended, not required)" },
+                format!("{x} ppi"),
+                if self.max_ppi_enforced { Level::Enforced } else { Level::Advisory },
+            );
         }
         if let Some(t) = self.tac_limit {
             add("Total area coverage", format!("{t}% (measured as a local maximum, not an average)"), Level::Enforced);
@@ -208,6 +290,7 @@ fn base(id: &str, name: &str, printer: &str, product: Product, kind: &str, sourc
         min_ppi_gray: None,
         min_ppi_mono: None,
         max_ppi: None,
+        max_ppi_enforced: false,
         tac_limit: None,
         small_text_k_only_pt: None,
         embed_fonts: true,
@@ -225,15 +308,15 @@ pub fn builtin() -> Vec<PrinterProfile> {
     let dtrpg_src = vec![src(
         "DriveThru Partners: Quick Specifications for Print Books",
         "https://help.drivethrupartners.com/hc/en-us/articles/12780800178583-Quick-Specifications-for-Print-Books",
-        "2026-12-26",
+        "2026-12-29",
         "full",
     )];
-    let ingram_src = vec![src("IngramSpark File Creation Guide", "https://www.ingramspark.com/hubfs/downloads/file-creation-guide.pdf", "2026-12-26", "full")];
+    let ingram_src = vec![src("IngramSpark File Creation Guide", "https://www.ingramspark.com/hubfs/downloads/file-creation-guide.pdf", "2026-12-29", "full")];
     let kdp_src = vec![
-        src("Amazon KDP: Set trim size, bleed, and margins", "https://kdp.amazon.com/en_US/help/topic/G201857950", "2026-12-26", "full"),
+        src("Amazon KDP: Set trim size, bleed, and margins", "https://kdp.amazon.com/en_US/help/topic/G201857950", "2026-12-29", "full"),
         src("Amazon KDP: Format a manuscript", "https://kdp.amazon.com/en_US/help/topic/G202145060", "2026-12-26", "not re-read (guide pages from research baseline)"),
     ];
-    let lulu_src = vec![src("Lulu Book Creation Guide", "https://assets.lulu.com/media/guides/en/lulu-book-creation-guide.pdf", "2026-12-26", "full")];
+    let lulu_src = vec![src("Lulu Book Creation Guide", "https://assets.lulu.com/media/guides/en/lulu-book-creation-guide.pdf", "2026-12-29", "full")];
     let mixam_src = vec![
         src("Mixam: How to set up your files (file setup)", "https://www.mixam.com/support/filesetup", "2026-12-27", "full for the items listed in the notes; the page gives no PDF/X version, resolution or ink limit"),
         src("Mixam: Do your artwork files match your quote? (checklist)", "https://www.mixam.com/support/checklist", "2026-12-27", "full for the items listed in the notes; gives resolution, bleed, quiet area and page-count rule, no PDF version, ICC, fonts or ink limit"),
@@ -313,6 +396,7 @@ pub fn builtin() -> Vec<PrinterProfile> {
         p.max_ppi = Some(600);
         p.flatten_transparency = true;
         p.forbid_marks = true;
+        p.notes.push("KDP: minimum 300 ppi for all images is required; the 600 ppi maximum is only a recommendation (no set maximum; it keeps the file under 650 MB), so it is reported as advice and never fails a file.".into());
         p.notes.push("KDP states no PDF/X or colour-profile requirement in the pages read; this profile does not force CMYK.".into());
         p.notes.push("Bleed PDF: page 0.125 in wider and 0.25 in taller than trim. Maximum upload 650 MB, spreads not accepted for interiors.".into());
         p.unautomatable.push("Margins by page count, cover calculator dimensions, minimum 7 pt font size".into());
@@ -328,8 +412,9 @@ pub fn builtin() -> Vec<PrinterProfile> {
         p.bleed_outer_in = Some(0.125);
         p.min_ppi_color = Some(300);
         p.min_ppi_gray = Some(300);
-        p.min_ppi_mono = Some(300);
         p.max_ppi = Some(600);
+        p.max_ppi_enforced = true;
+        p.notes.push("Lulu states 300 ppi minimum and not to exceed 600 ppi for embedded images; it gives no separate line-art (1-bit) resolution, so none is applied.".into());
         p.tac_limit = Some(270.0);
         p.flatten_transparency = true;
         p.forbid_marks = true;
@@ -355,6 +440,7 @@ pub fn builtin() -> Vec<PrinterProfile> {
         p.max_ppi = Some(400);
         p.embed_fonts = false;
         p.notes.push("Stated by Mixam: export as print-ready PDF in CMYK using the GRACoL2006_Coated1v2 profile; 0.125 in bleed on all edges for most products (hardcover and layflat: 0.8 in); TrimBox must match the final page size and must not include bleed; 300 dpi images (nothing above 400 dpi improves quality); keep important content 0.25 in inside the trim.".into());
+        p.notes.push("Mixam: 300 dpi is the stated image resolution; the 400 ppi maximum is guidance (nothing above it improves quality), so it is reported as advice only.".into());
         p.notes.push("Mixam does not state a PDF/X version, an ink limit or a font-embedding rule (it recommends outlining text), so none is enforced; PDF/X-4 is offered but not required. Font embedding is not required by this profile.".into());
         p.notes.push("The checks use the bleed and resolution values above; the 0.8 in hardcover/layflat bleed and hinge geometry depend on the product ordered and must be confirmed manually.".into());
         p.unautomatable.push("Page count must be a multiple of 4 and match the quote (depends on the order)".into());
@@ -392,7 +478,7 @@ mod tests {
         }
         for p in v.iter().filter(|p| p.printer != "Generic / Custom") {
             assert!(!p.sources.is_empty(), "{} lacks sources", p.id);
-            assert!(p.sources.iter().all(|s| s.verified_on == "2026-12-26" || s.verified_on == "2026-12-27"));
+            assert!(p.sources.iter().all(|s| ["2026-12-26", "2026-12-27", "2026-12-29"].contains(&s.verified_on.as_str())));
         }
         let ids: std::collections::HashSet<_> = v.iter().map(|p| &p.id).collect();
         assert_eq!(ids.len(), v.len());
@@ -430,5 +516,48 @@ mod tests {
         assert_eq!(o.color_mode, ColorMode::Gray);
         assert_eq!(o.tac_limit, Some(240.0));
         assert!(!o.preserve_transparency);
+    }
+
+    #[test]
+    fn deviations_list_exactly_what_the_owner_changed_and_restore_clears_them() {
+        let p = builtin().into_iter().find(|p| p.id == "kdp-interior").unwrap();
+        let mut o = ConversionOptions::default();
+        p.apply_to(&mut o);
+        assert!(p.deviations(&o).is_empty());
+        o.min_effective_ppi_warn = 200;
+        o.max_effective_ppi_warn = 800;
+        let d = p.deviations(&o);
+        let mut names: Vec<_> = d.iter().map(|x| x.setting.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["Maximum effective ppi", "Minimum effective ppi (colour)"], "{d:?}");
+        let min = d.iter().find(|x| x.setting.starts_with("Minimum")).unwrap();
+        assert_eq!((min.profile_value.as_str(), min.current_value.as_str()), ("300", "200"));
+        p.apply_to(&mut o);
+        assert!(p.deviations(&o).is_empty());
+    }
+
+    #[test]
+    fn profile_resolution_defaults_follow_the_publisher_documents() {
+        let by = |id: &str| builtin().into_iter().find(|p| p.id == id).unwrap();
+        let apply = |id: &str| {
+            let mut o = ConversionOptions::default();
+            by(id).apply_to(&mut o);
+            o
+        };
+        let d = apply("dtrpg-interior-bw");
+        assert_eq!((d.min_effective_ppi_warn, d.min_effective_ppi_gray, d.min_effective_ppi_mono), (300, 300, 600));
+        assert_eq!(d.max_effective_ppi_warn, 0, "DriveThru states no maximum");
+        assert_eq!(d.compression.mono.resolution, 600);
+        let k = apply("kdp-interior");
+        assert_eq!((k.max_effective_ppi_warn, k.max_effective_ppi_enforced), (600, false), "KDP's 600 is a recommendation");
+        let l = apply("lulu-interior");
+        assert_eq!((l.max_effective_ppi_warn, l.max_effective_ppi_enforced), (600, true), "Lulu: not to exceed 600");
+        assert_eq!(l.min_effective_ppi_mono, 0, "Lulu gives no line-art resolution; none is invented");
+        let m = apply("mixam-interior");
+        assert!(m.max_effective_ppi_warn == 400 && !m.max_effective_ppi_enforced);
+        // generic keeps the Print Quality defaults
+        let g = apply("generic-pdf");
+        assert_eq!((g.compression.color.resolution, g.compression.gray.resolution, g.compression.mono.resolution), (300, 300, 1200));
+        assert_eq!(g.max_effective_ppi_warn, 0);
     }
 }

@@ -98,6 +98,9 @@ export interface Options {
   allowUnverifiedOutput: boolean;
   maxEffectivePpiWarn: number;
   minEffectivePpiWarn: number;
+  minEffectivePpiGray: number;
+  minEffectivePpiMono: number;
+  maxEffectivePpiEnforced: boolean;
 }
 export interface Settings {
   gsCustomPath: string;
@@ -454,3 +457,5 @@ export interface Diagnostics { markdown: string; json: Record<string, unknown> }
 export interface RestorePlan { created: string; appVersion: string; files: number; willOverwrite: string[]; newFiles: string[] }
 export interface RestoreReport { restored: number; previousDataCopy: string | null }
 export interface PortableFinding { id: string; message: string; fixable: boolean }
+
+export interface Deviation { setting: string; profileValue: string; currentValue: string }

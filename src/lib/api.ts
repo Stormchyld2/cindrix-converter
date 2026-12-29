@@ -86,4 +86,5 @@ export async function saveAs(name: string, ext: string): Promise<string | null> 
   return await save({ defaultPath: name, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
 }
 
+export const profileDeviations = (options: T.Options, id: string) => invoke<T.Deviation[]>("profile_deviations", { options, id });
 export const applyPreset = (options: T.Options, id: string) => invoke<T.Options>("apply_preset", { options, id });

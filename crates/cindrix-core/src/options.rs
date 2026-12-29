@@ -153,6 +153,10 @@ pub struct Compression {
     pub mono: ImageClass,
 }
 
+fn default_min_gray_ppi() -> u32 {
+    150
+}
+
 impl Compression {
     pub fn for_preset(p: CompressionPreset) -> Compression {
         crate::quality::profile(p).compression
@@ -270,8 +274,20 @@ pub struct ConversionOptions {
     pub strict: bool,
     /// Non-strict only: publish an output marked unverified when checks fail.
     pub allow_unverified_output: bool,
+    /// Maximum effective resolution (ppi at the placed size) before images are reported; 0 = not checked.
     pub max_effective_ppi_warn: u32,
+    /// Minimum effective resolution of colour images (ppi at the placed size); below it the image is reported.
     pub min_effective_ppi_warn: u32,
+    /// Minimum effective resolution of grayscale images.
+    #[serde(default = "default_min_gray_ppi")]
+    pub min_effective_ppi_gray: u32,
+    /// Minimum effective resolution of monochrome (1-bit) images; 0 = not checked (no publisher-independent default exists).
+    #[serde(default)]
+    pub min_effective_ppi_mono: u32,
+    /// True when the maximum comes from a publisher requirement (an exceeding image fails the output check);
+    /// false = advisory (reported as a warning only).
+    #[serde(default)]
+    pub max_effective_ppi_enforced: bool,
     /// Owner acknowledgement that a font which is not embedded in the source and has no known equivalent may be
     /// replaced by the engine. Without it such a conversion does not start (no silent substitution).
     #[serde(default)]
@@ -310,6 +326,9 @@ impl Default for ConversionOptions {
             allow_unverified_output: false,
             max_effective_ppi_warn: 0,
             min_effective_ppi_warn: 150,
+            min_effective_ppi_gray: 150,
+            min_effective_ppi_mono: 0,
+            max_effective_ppi_enforced: false,
             allow_font_substitution: false,
             geometry: GeometryEdit::default(),
         }

@@ -1,7 +1,7 @@
 <script lang="ts">
   const r1 = (n: number) => Math.round(n * 10) / 10;
   const r3 = (n: number) => Math.round(n * 1000) / 1000;
-  import { api, pickPdfs, pickFolder, pickFile } from "../lib/api";
+  import { api, profileDeviations, pickPdfs, pickFolder, pickFile } from "../lib/api";
   import { app, configIssues, configWarnings, openPreflight, addPaths, ingest, removeItem, moveItem, selectItem, duplicateItem, useOwnSettings, useGlobalSettings, applyRecipe, setOptions, opts, clearAll, clearCompleted, pendingItems, startConvert, cancelAll, retry, isBusy, runItemPreflight, selected, setStandard, setColorMode, setPrinter, scheduleSave, toast, errText, refreshIcc, printer } from "../lib/state.svelte";
   import { convertEdit, STANDARD_SIZES, fromInches, toInches as toIn, round } from "../lib/geometry";
   import { bytes, standardLabel, readinessText } from "../lib/format";
@@ -16,6 +16,15 @@
   const o = $derived(opts());
   let showAdd = $state(false);
   let showComp = $state(false);
+  let deviations = $state<import("../lib/types").Deviation[]>([]);
+  let devTok = 0;
+  $effect(() => {
+    const snap = JSON.stringify($state.snapshot(o));
+    const id = prof?.id;
+    const my = ++devTok;
+    if (!id) { deviations = []; return; }
+    profileDeviations(JSON.parse(snap), id).then((d) => { if (my === devTok) deviations = d; }).catch(() => { if (my === devTok) deviations = []; });
+  });
   let confirmOverwrite = $state(false);
   let preflightBusy = $state(false);
   const it = $derived(selected());
@@ -201,6 +210,20 @@
         {#each qprof.notes as n}<div class="hint">• {n}</div>{/each}
         {#each quality?.limitations ?? [] as n}<div class="hint">• {n}</div>{/each}</details>{/if}
 
+      <details class="qdetail" data-testid="ppi-limits" open={deviations.length > 0}>
+        <summary class="hint">Effective resolution limits (measured at the placed size){deviations.length ? ` · ${deviations.length} setting(s) differ from the profile` : ""}</summary>
+        <div class="row check"><label for="mincol">Minimum ppi</label>
+          <input id="mincol" type="number" min="0" max="2400" style="width:76px" bind:value={o.minEffectivePpiWarn} onchange={scheduleSave} aria-label="Minimum colour ppi" /> <span class="hint">colour</span>
+          <input type="number" min="0" max="2400" style="width:76px" bind:value={o.minEffectivePpiGray} onchange={scheduleSave} aria-label="Minimum grayscale ppi" /> <span class="hint">gray</span>
+          <input type="number" min="0" max="4800" style="width:76px" bind:value={o.minEffectivePpiMono} onchange={scheduleSave} aria-label="Minimum monochrome ppi" /> <span class="hint">mono (0 = not checked)</span></div>
+        <div class="row check"><label for="maxppi">Maximum ppi</label>
+          <input id="maxppi" type="number" min="0" max="4800" style="width:76px" bind:value={o.maxEffectivePpiWarn} onchange={scheduleSave} aria-label="Maximum ppi" /> <span class="hint">0 = not checked</span>
+          <label><input type="checkbox" bind:checked={o.maxEffectivePpiEnforced} onchange={scheduleSave} /> required (an image above it fails the output)</label></div>
+        <div class="hint">Source and output images are measured at the size they are placed on the page. Conversion only downsamples; it never raises resolution, so a low-resolution image is reported, not repaired. Overrides are your own settings: they are not shown as publisher compliance.</div>
+        {#if deviations.length}<div class="warnline" role="status" data-testid="profile-modified">Modified from “{prof?.name}”:
+          <ul style="margin:2px 0 4px 18px">{#each deviations as d}<li>{d.setting}: profile {d.profileValue}, now {d.currentValue}</li>{/each}</ul>
+          <button data-testid="restore-profile" onclick={() => setPrinter(prof!.id)}>Restore profile defaults</button></div>{/if}
+      </details>
       <div class="row check"><label><input type="checkbox" bind:checked={o.embedAllFonts} onchange={scheduleSave} /> Embed All Fonts</label>
         <label><input type="checkbox" bind:checked={o.subsetFonts} onchange={scheduleSave} disabled={!o.embedAllFonts} /> Subset</label></div>
       <div class="row check"><label><input type="checkbox" bind:checked={o.preserveTrimBleed} onchange={scheduleSave} /> Preserve Trim &amp; Bleed boxes</label>

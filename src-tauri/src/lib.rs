@@ -1278,6 +1278,13 @@ fn apply_preset(st: State<AppState>, options: ConversionOptions, id: String) -> 
     Ok(o)
 }
 
+/// Settings that differ from the selected profile (shown as "modified"; restoring re-applies the profile).
+#[tauri::command]
+fn profile_deviations(st: State<AppState>, options: ConversionOptions, id: String) -> Result<Vec<cindrix_core::presets::Deviation>, String> {
+    let p = find_printer(&st, &id).ok_or("Unknown printer profile")?;
+    Ok(p.deviations(&options))
+}
+
 /// Write text chosen through a native "save as" dialog (reports, exported diagnostics).
 #[tauri::command]
 fn save_text(path: String, contents: String) -> Result<(), String> {
@@ -1387,6 +1394,7 @@ pub fn run() {
             preflight,
             page_geometry,
             render_preview,
+            profile_deviations,
             start_batch,
             cancel_item,
             cancel_all,
