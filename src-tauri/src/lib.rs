@@ -857,12 +857,12 @@ async fn page_geometry(st: State<'_, AppState>, path: String) -> Result<Arc<PdfI
 
 /// Screen preview as a PNG data URL. RGB display rendering: not a colour proof.
 #[tauri::command]
-async fn render_preview(st: State<'_, AppState>, path: String, page: u32, dpi: u32) -> Result<String, String> {
+async fn render_preview(st: State<'_, AppState>, path: String, page: u32, dpi: f64) -> Result<String, String> {
     let engine = locate_engine(&st)?;
-    let dpi = dpi.clamp(24, 300);
+    let dpi = if dpi.is_finite() { dpi.clamp(24.0, 400.0) } else { 96.0 };
     tauri::async_runtime::spawn_blocking(move || {
         let cancel = AtomicBool::new(false);
-        let png = cindrix_core::raster::render_png(&engine, Path::new(&path), page.max(1), dpi, &cancel)?;
+        let png = cindrix_core::raster::render_png_dpi(&engine, Path::new(&path), page.max(1), dpi, &cancel)?;
         Ok::<_, String>(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png)))
     })
     .await

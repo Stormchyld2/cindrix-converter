@@ -60,7 +60,7 @@ input[type=checkbox] { accent-color: var(--accent); }
 .tools { display: flex; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .preview { flex: 1; min-height: 120px; background: #090c12; overflow: auto; display: flex; align-items: flex-start; justify-content: center; position: relative; }
 .preview img { image-rendering: auto; background: #fff; }
-.pvwrap { max-width: 100%; position: relative; display: inline-block; margin: 8px; }
+.pvwrap { flex: none; position: relative; display: block; margin: 8px; }
 .ov { position: absolute; pointer-events: none; border: 1px solid; }
 .ov.trim { border-color: #2fd0ff; } .ov.bleed { border-color: #ff5ac8; border-style: dashed; }
 .seg { display: inline-flex; } .seg button { border-radius: 0; } .seg button:first-child { border-radius: 5px 0 0 5px; } .seg button:last-child { border-radius: 0 5px 5px 0; } .seg button.on { background: var(--accent); border-color: var(--accent); }
@@ -93,7 +93,7 @@ pre { background: #0a0d13; border: 1px solid var(--line); padding: 8px; overflow
 .mono { font-family: Consolas, monospace; font-size: 12px; }
 .sr { position: absolute; left: -9999px; }
 
-.preview img.fit { max-width: 100%; height: auto; }
+.preview img { display: block; height: auto; }
 
 .panel > h3 button { padding: 4px 9px; }
 

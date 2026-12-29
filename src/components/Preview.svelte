@@ -2,44 +2,73 @@
   import { untrack } from "svelte";
   import { api } from "../lib/api";
   import type { Inspection } from "../lib/types";
-  import { selected, errText, toast, app } from "../lib/state.svelte";
-  import { overlayRects, trimText } from "../lib/overlay";
+  import { selected, errText, app } from "../lib/state.svelte";
+  import { overlayRects, trimText, visualSize } from "../lib/overlay";
+  import { previewScale } from "../lib/previewscale";
   let view = $state<"original" | "converted" | "side">("original");
   let srcB = $state("");
   let page = $state(1);
-  let zoom = $state(1); // multiplier of 72 dpi*… fit is 1
+  let zoom = $state(1); // relative to fit-page: 1 = the whole page fits the pane
   let src = $state("");
   let err = $state("");
   let geo = $state<Inspection | null>(null);
   let overlay = $state(true);
   let busy = $state(false);
+  let boxW = $state(0);
+  let boxH = $state(0);
+  let dpr = $state(typeof window === "undefined" ? 1 : window.devicePixelRatio || 1);
+  let natA = $state(0);
+  let natB = $state(0);
   const it = $derived(selected());
   const path = $derived(view === "converted" ? it?.outputPath ?? null : it?.path ?? null);
   const pathB = $derived(view === "side" ? it?.outputPath ?? null : null);
   const total = $derived(geo?.pageCount ?? it?.pages ?? 0);
-  const dpi = $derived(Math.round(72 * zoom));
+  const pg = $derived(geo?.pages[page - 1]);
+  const rects = $derived(overlayRects(pg));
+  // the bitmap is rendered at the size it is shown in device pixels (see previewscale.ts)
+  const scale = $derived.by(() => {
+    const v = visualSize(pg);
+    const w = view === "side" ? Math.max(boxW / 2 - 8, 100) : boxW;
+    return previewScale(v.w, v.h, w, boxH, zoom, dpr);
+  });
+  const shownW = (nat: number) => (nat > 0 && Math.abs(nat - scale.cssWidth * dpr) <= 2 ? nat / dpr : scale.cssWidth);
   let token = 0;
+  let gtoken = 0;
 
   $effect(() => { const b = app.lightboxBack; if (b) { page = b.page; view = b.view; app.lightboxBack = null; } });
   $effect(() => { it?.id; untrack(() => { page = 1; if ((view === "converted" || view === "side") && !it?.outputPath) view = "original"; }); });
   $effect(() => { if ((view === "converted" || view === "side") && !it?.outputPath) view = "original"; });
   $effect(() => {
-    const p = path;
-    const pg = page;
-    const d = dpi;
-    const pb = pathB;
-    if (!pb) srcB = "";
-    else api.preview(pb, pg, d).then((i) => (srcB = i)).catch((e) => (err = errText(e)));
-    if (!p) { src = ""; geo = null; err = ""; return; }
-    const my = ++token;
-    busy = true;
-    Promise.all([api.preview(p, pg, d), api.pageGeometry(p)])
-      .then(([img, g]) => { if (my === token) { src = img; geo = g; err = ""; } })
-      .catch((e) => { if (my === token) { src = ""; err = errText(e); } })
-      .finally(() => { if (my === token) busy = false; });
+    const m = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    const f = () => (dpr = window.devicePixelRatio || 1);
+    m.addEventListener("change", f);
+    return () => m.removeEventListener("change", f);
   });
-  const pg = $derived(geo?.pages[page - 1]);
-  const rects = $derived(overlayRects(pg));
+  // page geometry first, so the first render is already at the right size
+  $effect(() => {
+    const p = path;
+    const my = ++gtoken;
+    if (!p) { geo = null; return; }
+    api.pageGeometry(p).then((g) => { if (my === gtoken) geo = g; }).catch((e) => { if (my === gtoken) { geo = null; err = errText(e); } });
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => {
+    const p = path, pb = pathB, pn = page, d = scale.renderDpi, ready = !!geo && boxW > 0;
+    clearTimeout(timer);
+    if (!pb) srcB = "";
+    if (!p) { src = ""; err = ""; return; }
+    if (!ready) return;
+    const my = ++token;
+    // short debounce so dragging the window edge or repeated zoom clicks do not queue a render per step
+    timer = setTimeout(() => {
+      busy = true;
+      Promise.all([api.preview(p, pn, d), pb ? api.preview(pb, pn, d) : Promise.resolve("")])
+        .then(([a, b]) => { if (my === token) { src = a; srcB = b; err = ""; } })
+        .catch((e) => { if (my === token) { src = ""; err = errText(e); } })
+        .finally(() => { if (my === token) busy = false; });
+    }, 120);
+    return () => clearTimeout(timer);
+  });
 </script>
 <div class="tools">
   <div class="seg">
@@ -56,15 +85,15 @@
   <label class="hint"><input type="checkbox" bind:checked={overlay} /> Trim/bleed</label>
   <button class="icon" data-testid="expand-compare" disabled={!it} onclick={() => (app.lightbox = { page, view })}>⤢ Expand</button>
 </div>
-<div class="preview" data-testid="preview">
+<div class="preview" data-testid="preview" bind:clientWidth={boxW} bind:clientHeight={boxH}>
   {#if !path}<p class="hint" style="margin:auto">Select a file in the queue to preview it.</p>
   {:else if err}<p class="err" style="margin:auto;padding:10px">{err}</p>
   {:else if src}
-    <div class="pvwrap">
-      <img {src} class:fit={zoom === 1} alt="Page {page} preview" />
+    <div class="pvwrap" style="width:{shownW(natA)}px">
+      <img {src} style="width:100%" alt="Page {page} preview" onload={(e) => (natA = (e.currentTarget as HTMLImageElement).naturalWidth)} />
       {#if overlay}{#each rects as r}<div class="ov {r.cls}" style={r.s}></div>{/each}{/if}
     </div>
-    {#if srcB}<div class="pvwrap" data-testid="preview-b"><img src={srcB} class:fit={zoom === 1} alt="Converted page {page}" /></div>{/if}
+    {#if srcB}<div class="pvwrap" data-testid="preview-b" style="width:{shownW(natB)}px"><img src={srcB} style="width:100%" alt="Converted page {page}" onload={(e) => (natB = (e.currentTarget as HTMLImageElement).naturalWidth)} /></div>{/if}
   {/if}
 </div>
 <div class="hint" style="padding:3px 10px" data-testid="trim-text">{trimText(pg)}</div>

@@ -199,16 +199,42 @@ pub fn render_pages_aa(
     }
 }
 
+/// Supersampling factor for screen previews. Ghostscript's direct anti-aliasing (4x4 bits) is clearly softer/noisier than
+/// rendering at a multiple of the target resolution and box-filtering down (`-dDownScaleFactor`); measured against a 4x
+/// supersampled reference the RMS error fell from ~23 to ~10 grey levels at a fit-page resolution. High target resolutions
+/// already have enough pixels, so they are rendered directly.
+pub fn preview_supersample(dpi: f64) -> u32 {
+    if dpi <= 100.0 {
+        4
+    } else if dpi <= 150.0 {
+        3
+    } else if dpi <= 250.0 {
+        2
+    } else {
+        1
+    }
+}
+
 /// Render a single page to PNG bytes (RGB; a screen preview, not a proof).
 pub fn render_png(engine: &GsEngine, pdf: &Path, page: u32, dpi: u32, cancel: &AtomicBool) -> Result<Vec<u8>> {
-    let mut args = base_args("png16m", dpi, pdf);
-    // replace text/graphics alpha bits for nicer previews
+    render_png_dpi(engine, pdf, page, dpi as f64, cancel)
+}
+
+/// Like `render_png` with a fractional resolution: the caller picks the dpi so that the PNG's pixel size equals the displayed
+/// size in device pixels, which lets the viewer show it 1:1 without resampling.
+pub fn render_png_dpi(engine: &GsEngine, pdf: &Path, page: u32, dpi: f64, cancel: &AtomicBool) -> Result<Vec<u8>> {
+    let f = preview_supersample(dpi);
+    let mut args = base_args("png16m", 72, pdf);
     args.retain(|a| {
         let s = a.to_string_lossy();
-        !s.starts_with("-dTextAlphaBits") && !s.starts_with("-dGraphicsAlphaBits")
+        !s.starts_with("-dTextAlphaBits") && !s.starts_with("-dGraphicsAlphaBits") && !s.starts_with("-r")
     });
     args.insert(1, "-dTextAlphaBits=4".into());
     args.insert(1, "-dGraphicsAlphaBits=4".into());
+    if f > 1 {
+        args.insert(1, format!("-dDownScaleFactor={f}").into());
+    }
+    args.insert(1, format!("-r{:.3}", dpi * f as f64).into());
     args.insert(1, format!("-dFirstPage={}", page).into());
     args.insert(1, format!("-dLastPage={}", page).into());
     let mut out = Vec::new();

@@ -37,7 +37,12 @@
     if (mode === "fitWidth") return Math.max(24, ((paneW - pad) / sizeA.w) * 72);
     return Math.max(24, Math.min(((paneW - pad) / sizeA.w) * 72, ((paneH - pad) / sizeA.h) * 72));
   });
-  const renderDpi = $derived(Math.max(24, Math.min(300, Math.round(cssDpi * (window.devicePixelRatio || 1)))));
+  let dpr = $state(window.devicePixelRatio || 1);
+  // render at exactly the device pixels the page occupies and show 1:1 (no browser resampling); see previewscale.ts
+  const devW = $derived(Math.max(1, Math.round((sizeA.w / 72) * cssDpi * dpr)));
+  const cssW = $derived(devW / dpr);
+  const renderDpi = $derived(Math.max(24, Math.min(400, (devW / sizeA.w) * 72)));
+  const widthB = $derived(Math.round((visualSize(pgB ?? pgA).w / 72) * cssDpi * dpr) / dpr);
   const zoomPct = $derived(Math.round((cssDpi / 96) * 100));
   const label = (v: View) => (v === "original" ? "Original" : "Converted");
 
@@ -64,13 +69,16 @@
     measure();
     const ro = new ResizeObserver(measure);
     if (paneA) ro.observe(paneA);
-    return () => ro.disconnect();
+    const m = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    const f = () => (dpr = window.devicePixelRatio || 1);
+    m.addEventListener("change", f);
+    return () => { ro.disconnect(); m.removeEventListener("change", f); };
   });
 
   function close() { app.lightboxBack = { page, view }; app.lightbox = null; }
   const go = (d: number) => { page = Math.min(Math.max(1, page + d), Math.max(1, total)); };
   const setView = (v: View) => { if (v !== "original" && !hasOut) return; view = v; };
-  function zoomBy(f: number) { customDpi = Math.max(24, Math.min(300, Math.round(cssDpi * f))); mode = "custom"; }
+  function zoomBy(f: number) { customDpi = Math.max(24, Math.min(400, Math.round(cssDpi * f))); mode = "custom"; }
   function key(e: KeyboardEvent) {
     const k = e.key;
     if (k === "Escape") { e.preventDefault(); close(); }
@@ -142,7 +150,7 @@
       <div class="plabel">{view === "converted" ? "Converted" : "Original"}{pgA ? ` · ${(visualSize(pgA).w / 72).toFixed(3)} × ${(visualSize(pgA).h / 72).toFixed(3)} in` : ""}</div>
       <div class="pane" bind:this={paneA} onscroll={() => onScroll(paneA, paneB)}>
         {#if srcA}
-          <div class="pg" style="width:{(sizeA.w / 72) * cssDpi}px" onmousemove={move} onmouseleave={() => (cross = null)} role="presentation">
+          <div class="pg" style="width:{cssW}px" onmousemove={move} onmouseleave={() => (cross = null)} role="presentation">
             <img src={srcA} alt="{label(view === 'converted' ? 'converted' : 'original')} page {page}" draggable="false" />
             {#each rectsA as r}<div class="ov {r.cls}" style={r.s}></div>{/each}
             {#if cross}<div class="cross" style="left:{cross.fx * 100}%;top:{cross.fy * 100}%"></div>{/if}
@@ -155,7 +163,7 @@
         <div class="plabel">Converted{pgB ? ` · ${(visualSize(pgB).w / 72).toFixed(3)} × ${(visualSize(pgB).h / 72).toFixed(3)} in` : ""}</div>
         <div class="pane" bind:this={paneB} onscroll={() => onScroll(paneB, paneA)}>
           {#if srcB}
-            <div class="pg" style="width:{(visualSize(pgB ?? pgA).w / 72) * cssDpi}px" onmousemove={move} onmouseleave={() => (cross = null)} role="presentation" data-testid="lb-b">
+            <div class="pg" style="width:{widthB}px" onmousemove={move} onmouseleave={() => (cross = null)} role="presentation" data-testid="lb-b">
               <img src={srcB} alt="Converted page {page}" draggable="false" />
               {#each rectsB as r}<div class="ov {r.cls}" style={r.s}></div>{/each}
               {#if cross}<div class="cross" style="left:{cross.fx * 100}%;top:{cross.fy * 100}%"></div>{/if}

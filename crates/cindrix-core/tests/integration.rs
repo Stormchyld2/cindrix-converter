@@ -1418,3 +1418,22 @@ fn cv_at_020_flattened_pages_are_not_false_alignment_failures_but_real_displacem
     assert!(c.evidence.iter().any(|t| t.starts_with("p1:") && t.contains("displaced by +3.0 pt horizontally")), "{:?}", c.evidence);
 }
 
+
+#[test]
+fn cv_at_011_preview_renders_at_the_requested_device_resolution_with_supersampling() {
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("fantasy_chapter.pdf");
+    let cancel = AtomicBool::new(false);
+    let dims = |png: &[u8]| (u32::from_be_bytes(png[16..20].try_into().unwrap()), u32::from_be_bytes(png[20..24].try_into().unwrap()));
+    // fractional fit-page resolution: 432 x 648 pt at 57.5 dpi is 345 x 518 px (supersampled 4x and box-filtered down)
+    let a = cindrix_core::raster::render_png_dpi(g, &input, 5, 57.5, &cancel).unwrap();
+    let (w, h) = dims(&a);
+    assert!(w.abs_diff(345) <= 1 && h.abs_diff(518) <= 1, "{w}x{h}");
+    // the same page at a high resolution (rendered directly) keeps its proportions
+    let b = cindrix_core::raster::render_png_dpi(g, &input, 5, 288.0, &cancel).unwrap();
+    let (w2, h2) = dims(&b);
+    assert!(w2.abs_diff(1728) <= 1 && h2.abs_diff(2592) <= 1, "{w2}x{h2}");
+    assert!(cindrix_core::raster::preview_supersample(57.5) > cindrix_core::raster::preview_supersample(180.0));
+    assert_eq!(cindrix_core::raster::preview_supersample(288.0), 1);
+}
