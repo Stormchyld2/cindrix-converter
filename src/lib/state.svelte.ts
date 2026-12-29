@@ -254,7 +254,7 @@ export function revalidate() {
   valTimer = setTimeout(async () => {
     if (!app.settings) return;
     try {
-      app.conflicts = await api.validate($state.snapshot(opts()) as T.Options);
+      { const it = selected(); app.conflicts = await api.validate($state.snapshot(opts()) as T.Options, it?.override ? (it.printerId ?? app.settings.printerId) : app.settings.printerId); }
     } catch (e) {
       app.conflicts = [{ field: "options", message: errText(e) }];
     }
@@ -451,7 +451,7 @@ export async function startConvert(overwriteApproved = false, only?: QueueItem[]
   clearTimeout(saveTimer);
   try {
     await api.saveSettings($state.snapshot(s) as T.Settings);
-    app.conflicts = await api.validate($state.snapshot(s.options) as T.Options);
+    app.conflicts = await api.validate($state.snapshot(s.options) as T.Options, s.printerId);
   } catch (e) {
     toast("error", `Could not validate settings: ${errText(e)}`);
     return;
@@ -464,7 +464,7 @@ export async function startConvert(overwriteApproved = false, only?: QueueItem[]
   for (const q of items) {
     if (!q.override) continue;
     try {
-      const c = await api.validate($state.snapshot(q.override) as T.Options);
+      const c = await api.validate($state.snapshot(q.override) as T.Options, q.printerId ?? s.printerId);
       if (c.length) {
         selectItem(q.id);
         toast("error", `${q.name} has its own settings that cannot be used: ${c.map((x) => x.message).join(" ")}`, 12000);

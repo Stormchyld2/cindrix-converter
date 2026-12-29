@@ -1437,3 +1437,68 @@ fn cv_at_011_preview_renders_at_the_requested_device_resolution_with_supersampli
     assert!(cindrix_core::raster::preview_supersample(57.5) > cindrix_core::raster::preview_supersample(180.0));
     assert_eq!(cindrix_core::raster::preview_supersample(288.0), 1);
 }
+
+#[test]
+fn cv_at_013_to_018_configuration_rejection_validation_states_and_reasons() {
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("fantasy_chapter.pdf");
+    let by = |id: &str| cindrix_core::presets::builtin().into_iter().find(|p| p.id == id).unwrap();
+
+    // 013: the generic Standard PDF profile accepts PDF/A-2b (the UI offers it); a profile that cannot is found before converting
+    let mut a = x_opts(OutputStandard::PdfA2b);
+    a.color_mode = ColorMode::Rgb;
+    a.icc = Some(rgb_icc());
+    a.preserve_transparency = true;
+    assert!(by("generic-pdf").incompatibilities(&a).is_empty());
+    let bad = by("generic-x4").incompatibilities(&a);
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    assert!(bad[0].message.contains("generic-x4") || bad[0].message.contains("Generic - PDF/X-4"), "{bad:?}");
+
+    // 014: source preflight validates the configuration actually selected
+    let insp = inspect::inspect_pdf(&input).unwrap();
+    let sc = cindrix_core::checks::source_checks(&insp, &a, Some(&by("generic-x4")));
+    let cfg = sc.iter().find(|c| c.id == "src.config").unwrap();
+    assert_eq!(cfg.status, S::Fail, "{cfg:?}");
+    assert!(cfg.evidence.iter().any(|x| x.contains("PDF/A-2b")), "{:?}", cfg.evidence);
+    let ok = cindrix_core::checks::source_checks(&insp, &a, Some(&by("generic-pdf")));
+    assert_eq!(ok.iter().find(|c| c.id == "src.config").unwrap().status, S::Pass);
+
+    // 017: the engine's rejection is a configuration rejection, not "required checks failed"
+    let mut s = job(&e, &input, a.clone());
+    s.printer = Some(by("generic-x4"));
+    let r = run(g, &s);
+    assert_eq!(r.status, cindrix_core::report::JobStatus::Failed);
+    assert!(r.config_rejected && r.output_path.is_none());
+    let v = r.verdict();
+    assert_eq!(v.state, "configurationRejected", "{v:?}");
+    assert!(!v.statement.contains("required check(s) failed"), "{}", v.statement);
+    assert!(v.statement.contains("rejected before conversion"), "{}", v.statement);
+    let md = r.to_markdown();
+    assert!(md.contains("none were run") && !md.contains("Required checks failed: 0"), "{md}");
+
+    // 015/016/018: PDF/X-4 is "not performed" (no validator exists); PDF/A without a located validator is "unavailable" and
+    // the reason names what was missing instead of telling the owner to configure veraPDF
+    let mut x = x_opts(OutputStandard::PdfX4);
+    x.reconstruct_missing_trim = true;
+    x.bleed_inches = 0.0;
+    let rx = run(g, &job(&e, &input, x));
+    assert!(rx.output_path.is_some(), "{}", rx.status_reason);
+    assert_eq!(rx.validation.outcome, "notPerformed", "{:?}", rx.validation);
+    assert!(rx.validation.reason.contains("PDF/X"), "{:?}", rx.validation);
+    assert_eq!(rx.verdict().state, "measuredChecksPassed");
+    let mut pa = x_opts(OutputStandard::PdfA2b);
+    pa.color_mode = ColorMode::Rgb;
+    pa.icc = Some(rgb_icc());
+    pa.reconstruct_missing_trim = true;
+    pa.preserve_trim_bleed = false;
+    let rp = run(g, &job(&e, &input, pa));
+    if rp.output_path.is_some() {
+        assert_eq!(rp.validation.outcome, "unavailable", "{:?}", rp.validation);
+        assert!(rp.validation.reason.contains("not found") && !rp.validation.reason.to_lowercase().contains("configure veraPDF"), "{:?}", rp.validation);
+        let c = check(&rp, "out.independent");
+        assert_eq!(c.status, S::CannotVerify);
+        assert!(c.reason.contains("not performed") && !c.reason.contains("is configured"), "{}", c.reason);
+        assert!(rp.to_markdown().contains(&rp.validation.reason));
+    }
+}

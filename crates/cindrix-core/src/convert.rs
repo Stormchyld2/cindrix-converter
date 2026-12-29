@@ -225,6 +225,11 @@ fn tool_info(engine: &GsEngine) -> ToolInfo {
     }
 }
 
+fn rejected(mut r: ConversionReport) -> ConversionReport {
+    r.config_rejected = true;
+    r
+}
+
 fn fail_report(spec: &JobSpec, engine: &GsEngine, started: String, t0: Instant, status: JobStatus, reason: impl Into<String>, mut r: Option<ConversionReport>) -> ConversionReport {
     let reason = reason.into();
     if let Some(mut rep) = r.take() {
@@ -254,6 +259,8 @@ fn fail_report(spec: &JobSpec, engine: &GsEngine, started: String, t0: Instant, 
         status,
         readiness: Readiness::NotReady,
         status_reason: reason,
+        config_rejected: false,
+        validation: Default::default(),
         marked_unverified: false,
         source_checks: vec![],
         output_checks: vec![],
@@ -309,19 +316,13 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
     let conflicts = o.validate();
     if !conflicts.is_empty() {
         let msg = conflicts.iter().map(|c| c.message.clone()).collect::<Vec<_>>().join(" ");
-        return fail_report(spec, engine, started, t0, JobStatus::Failed, format!("Incompatible options: {msg}"), None);
+        return rejected(fail_report(spec, engine, started, t0, JobStatus::Failed, format!("Incompatible options: {msg}"), None));
     }
     if let Some(p) = &spec.printer {
-        if !p.allowed_standards.contains(&o.standard) {
-            return fail_report(
-                spec,
-                engine,
-                started,
-                t0,
-                JobStatus::Failed,
-                format!("The printer profile '{}' does not accept {}.", p.name, o.standard.label()),
-                None,
-            );
+        let bad = p.incompatibilities(o);
+        if !bad.is_empty() {
+            let msg = bad.iter().map(|c| c.message.clone()).collect::<Vec<_>>().join(" ");
+            return rejected(fail_report(spec, engine, started, t0, JobStatus::Failed, format!("Incompatible profile and settings: {msg}"), None));
         }
     }
     if !spec.input.is_file() {
@@ -359,12 +360,12 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
     let total = src.page_count;
     let geo_problems = geometry::plan_problems(&src.pages, o);
     if !geo_problems.is_empty() {
-        return fail_report(spec, engine, started, t0, JobStatus::Failed, format!("The requested page geometry cannot be applied: {}", geo_problems.join(" ")), None);
+        return rejected(fail_report(spec, engine, started, t0, JobStatus::Failed, format!("The requested page geometry cannot be applied: {}", geo_problems.join(" ")), None));
     }
     let unknown_fonts = checks::unknown_unembedded(&src);
     if !unknown_fonts.is_empty() && !o.allow_font_substitution {
         let names = unknown_fonts.iter().map(|f| f.name.clone()).collect::<Vec<_>>().join(", ");
-        return fail_report(
+        return rejected(fail_report(
             spec,
             engine,
             started,
@@ -372,7 +373,7 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
             JobStatus::Failed,
             format!("Not started: these fonts are not embedded in the source and have no known equivalent: {names}. The engine would have to guess a replacement. Acknowledge the substitution in the settings to proceed, or re-export the document with the fonts embedded."),
             None,
-        );
+        ));
     }
     let src_checks = checks::source_checks(&src, o, spec.printer.as_ref());
 
@@ -660,6 +661,23 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
         },
         _ => (None, None),
     };
+    let flavour = crate::validator::flavour(o.standard);
+    let validation = match (&validator, &validator_error, flavour, &spec.verapdf) {
+        (Some(v), _, _, _) => ValidationNote {
+            outcome: if v.compliant { "passed" } else { "failed" }.into(),
+            reason: format!("{} {} validated the output against {}: {}", v.tool, v.version, v.flavour, v.summary),
+        },
+        (None, Some(e), _, _) => ValidationNote { outcome: "unavailable".into(), reason: format!("The validator was found but could not run: {e}") },
+        (None, None, Some(_), None) => ValidationNote {
+            outcome: "unavailable".into(),
+            reason: "A PDF/A validator (veraPDF with its Java runtime) was not found: it is expected in the application's validators folder (or the path set in Settings) and neither exists.".into(),
+        },
+        (None, None, None, _) if o.standard.is_x() => ValidationNote {
+            outcome: "notPerformed".into(),
+            reason: format!("No independent validator exists in this application for {}; veraPDF validates PDF/A only. The result stays unverified.", o.standard.label()),
+        },
+        _ => ValidationNote { outcome: "notPerformed".into(), reason: "A plain PDF carries no standards claim, so no validator was run.".into() },
+    };
 
     let subs = checks::parse_substitutions(&format!("{}\n{}", outcome.stdout, outcome.stderr));
     let out_checks = checks::output_checks(&OutputCtx {
@@ -704,6 +722,7 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
     report.ink = ink;
     report.visual_compare = cmp;
     report.validator = validator;
+    report.validation = validation;
     report.output_inspection = Some(out_insp);
     report.readiness = readiness;
     report.options = o.clone();

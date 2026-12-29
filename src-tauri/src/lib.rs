@@ -1265,8 +1265,13 @@ fn write_selftest_result(path: String, contents: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn validate_options(options: ConversionOptions) -> Vec<cindrix_core::options::Conflict> {
-    options.validate()
+fn validate_options(st: State<AppState>, options: ConversionOptions, printer_id: Option<String>) -> Vec<cindrix_core::options::Conflict> {
+    let mut v = options.validate();
+    // the profile's own limits are part of the configuration (a standard the profile does not accept can never convert)
+    if let Some(p) = printer_id.as_deref().and_then(|id| find_printer(&st, id)) {
+        v.extend(p.incompatibilities(&options));
+    }
+    v
 }
 
 /// Options implied by a printer profile (ICC choice, strictness and naming stay with the user).

@@ -38,13 +38,16 @@
       {#if err}<p class="err">{err}</p>
       {:else if !report}Loading…
       {:else}
-        <details open data-testid="report-sec-1"><summary><b>1. Outcome</b> <span class="hint">{jobText[report.status]} · {readinessText[report.readiness]}</span></summary>
+        <details open data-testid="report-sec-1"><summary><b>1. Outcome</b> <span class="hint">{jobText[report.status]} · {v ? v.stateLabel : readinessText[report.readiness]}</span></summary>
           <div class="card">
             <p>{report.statusReason}</p>
             {#if v}<p><b>{v.statement}</b></p>
               <div class="row" data-testid="verdict">
+                <span class="chip {v.state === 'configurationRejected' ? 'fail' : 'cannotVerify'}" data-testid="state-chip">{v.stateLabel}</span>
                 <span class="chip {v.conversionCompleted ? 'pass' : 'fail'}">conversion {v.conversionCompleted ? "completed" : "not completed"}</span>
-                <span class="chip {v.measuredChecksPassed ? 'pass' : 'fail'}">measured checks {v.measuredChecksPassed ? "passed" : "not all passed"}</span>
+                {#if v.state === "configurationRejected"}<span class="chip cannotVerify">no checks were run</span>
+                {:else}<span class="chip {v.measuredChecksPassed ? 'pass' : 'fail'}">measured checks {v.measuredChecksPassed ? "passed" : "not all passed"}</span>{/if}
+                <span class="chip {v.validation === 'passed' ? 'pass' : v.validation === 'failed' ? 'fail' : 'cannotVerify'}" title={v.validationReason}>validation {v.validation === "" ? "not reached" : v.validation === "notPerformed" ? "not performed" : v.validation}</span>
                 <span class="chip {v.unverifiedCompliance ? 'warn' : 'pass'}">compliance {v.unverifiedCompliance ? "unverified" : "n/a or verified"}</span>
                 <span class="chip {v.independentlyVerified ? 'pass' : 'cannotVerify'}">{v.independentlyVerified ? "independently verified" : "not independently verified"}</span>
                 {#if v.requiredChecksFailed}<span class="chip fail">{v.requiredChecksFailed} required check(s) failed</span>{/if}

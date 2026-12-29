@@ -69,12 +69,12 @@
     </div>
     <div class="card"><h4>Processing and validation</h4>
       <div class="row"><label for="cc">Parallel files</label><select id="cc" bind:value={s.concurrency} onchange={scheduleSave}><option value={1}>1 (lowest memory)</option><option value={2}>2</option><option value={3}>3</option></select></div>
-      <div class="row"><label for="vp">veraPDF (optional)</label><input id="vp" type="text" bind:value={s.verapdfPath} onchange={() => { scheduleSave(); setTimeout(refreshValidator, 700); }} placeholder="Path to a veraPDF executable, or leave empty to use validators/verapdf beside the app" /><button onclick={vera}>…</button></div>
+      <div class="row"><label for="vp">veraPDF override (optional)</label><input id="vp" type="text" bind:value={s.verapdfPath} onchange={() => { scheduleSave(); setTimeout(refreshValidator, 700); }} placeholder="Path to a veraPDF executable, or leave empty to use the bundled veraPDF in the validators folder" /><button onclick={vera}>…</button></div>
       <div data-testid="validator-status">
         {#if validator?.available}<span class="chip pass">available</span> {validator.version} · {validator.origin === "bundled" ? "bundled with the app" : "your configured path"} · Java: {validator.java}
-        {:else}<span class="chip cannotVerify">not available</span> {validator?.error ?? "No validator found. PDF/A output is then reported as unverified."}{/if}
+        {:else}<span class="chip cannotVerify">not available</span> {validator?.error ?? "No validator found in the validators folder or at the path above. PDF/A output is then reported as unverified, with this reason."}{/if}
       </div>
-      <p class="hint">veraPDF validates PDF/A only. No free validator for PDF/X exists here: PDF/X output is reported “Unverified” unless you validate it independently (e.g. with Acrobat Preflight or your printer's checker). See docs/VALIDATORS.md for why veraPDF is not bundled and how to add it. Settings are saved automatically.</p>
+      <p class="hint">veraPDF validates PDF/A only. No free validator for PDF/X exists here: PDF/X output is reported “Unverified” unless you validate it independently (e.g. with Acrobat Preflight or your printer's checker). The portable build bundles veraPDF (MPL-2.0 option, unmodified) and an unmodified Java runtime in its validators folder, so PDF/A validation works offline without setup; the field above is only an override. Settings are saved automatically.</p>
     </div>
   </div>
 

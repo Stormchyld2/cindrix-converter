@@ -100,6 +100,17 @@ pub struct ToolInfo {
     pub platform: String,
 }
 
+/// What happened to independent validation, stated separately from the measured checks.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidationNote {
+    /// "passed" | "failed" | "unavailable" (a validator exists for this standard but could not be located or run)
+    /// | "notPerformed" (no validator exists for this standard, or nothing was produced to validate) | "" (not reached)
+    pub outcome: String,
+    /// The actual reason, naming what was looked for or what failed.
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ValidatorResult {
@@ -134,6 +145,11 @@ pub struct ConversionReport {
     pub status: JobStatus,
     pub readiness: Readiness,
     pub status_reason: String,
+    /// True when the job was rejected before any source or output work because the configuration is invalid or incompatible.
+    #[serde(default)]
+    pub config_rejected: bool,
+    #[serde(default)]
+    pub validation: ValidationNote,
     /// True when the published file is a diagnostic output that failed checks.
     pub marked_unverified: bool,
     pub source_checks: Vec<CheckResult>,

@@ -382,6 +382,8 @@ export interface Report {
   status: JobStatus;
   readiness: Readiness;
   statusReason: string;
+  configRejected: boolean;
+  validation: { outcome: string; reason: string };
   markedUnverified: boolean;
   sourceChecks: CheckResult[];
   outputChecks: CheckResult[];
@@ -448,6 +450,10 @@ export interface Verdict {
   requiredChecksFailed: number;
   requiredChecksUnverifiable: number;
   statement: string;
+  state: string;
+  stateLabel: string;
+  validation: string;
+  validationReason: string;
 }
 export interface ReportView { verdict: Verdict; sections: [string, string[]][] }
 export interface EngineMessage { level: "warning" | "error"; text: string; count: number }

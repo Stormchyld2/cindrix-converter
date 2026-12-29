@@ -158,6 +158,24 @@ fn setting_label(key: &str) -> String {
 }
 
 impl PrinterProfile {
+    /// Combinations of this profile and the options that can never produce a job: reported BEFORE conversion (UI, source
+    /// preflight) and enforced again by the engine. Owner overrides of other values stay legitimate.
+    pub fn incompatibilities(&self, o: &ConversionOptions) -> Vec<crate::options::Conflict> {
+        let mut v = Vec::new();
+        if !self.allowed_standards.contains(&o.standard) {
+            v.push(crate::options::Conflict {
+                field: "standard".into(),
+                message: format!(
+                    "The profile '{}' does not accept {} (it accepts {}). Choose one of those standards or another profile.",
+                    self.name,
+                    o.standard.label(),
+                    self.allowed_standards.iter().map(|s| s.label()).collect::<Vec<_>>().join(", ")
+                ),
+            });
+        }
+        v
+    }
+
     /// Settings the owner has changed away from this profile's values (what "Restore profile defaults" would revert).
     pub fn deviations(&self, current: &ConversionOptions) -> Vec<Deviation> {
         let mut want = current.clone();
@@ -462,7 +480,9 @@ pub fn builtin() -> Vec<PrinterProfile> {
     g.flatten_transparency = true;
     g.allowed_color_modes = vec![ColorMode::Cmyk, ColorMode::Gray];
     v.push(g);
-    let g = base("generic-pdf", "Generic - Standard PDF", "Generic / Custom", Product::Any, "any", vec![]);
+    let mut g = base("generic-pdf", "Generic - Standard PDF", "Generic / Custom", Product::Any, "any", vec![]);
+    // the neutral profile states no printer requirement, so it accepts every output standard the application can produce
+    g.allowed_standards = vec![OutputStandard::Pdf, OutputStandard::PdfX1a, OutputStandard::PdfX3, OutputStandard::PdfX4, OutputStandard::PdfA1b, OutputStandard::PdfA2b, OutputStandard::PdfA3b];
     v.push(g);
     v
 }

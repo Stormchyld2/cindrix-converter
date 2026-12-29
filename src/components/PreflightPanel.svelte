@@ -97,7 +97,7 @@
     <summary><b>6. Independent validation</b> <span class="hint">{rep ? readinessText[rep.readiness] : "not converted yet"}</span></summary>
     {#if rep}
       <div class="pad">{#if rep.validator}<div><span class="chip {rep.validator.compliant ? 'pass' : 'fail'}">{rep.validator.tool} {rep.validator.version} · {rep.validator.flavour}</span> {rep.validator.summary}</div>
-        {:else}<div class="hint">No independent validator result. {rep.options.standard.startsWith("pdfX") ? "PDF/X has no validator in this application, so compliance is unverified: validate in Acrobat Preflight or the printer's checker." : "Configure veraPDF in Settings to validate PDF/A."}</div>{/if}
+        {:else}<div class="hint" data-testid="validation-reason">Independent validation: {rep.validation?.outcome || "not reached"}. {rep.validation?.reason || (rep.options.standard.startsWith("pdfX") ? "PDF/X has no validator in this application, so compliance is unverified: validate in Acrobat Preflight or the printer's checker." : "No validator result.")}</div>{/if}
         <div class="hint">A Ghostscript exit code, a PDF/X label or metadata is not certification.</div></div>
     {:else}<p class="hint pad">Shown after conversion.</p>{/if}
   </details>

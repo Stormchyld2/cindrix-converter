@@ -24,6 +24,13 @@ pub struct Verdict {
     pub required_checks_failed: u32,
     pub required_checks_unverifiable: u32,
     pub statement: String,
+    /// Where the job ended: configurationRejected | sourcePreflightFailed | conversionFailed | outputPreflightFailed |
+    /// independentValidationFailed | measuredChecksPassed | independentlyVerified | canceled
+    pub state: String,
+    pub state_label: String,
+    /// Independent validation, stated separately: passed | failed | unavailable | notPerformed | "" (not reached)
+    pub validation: String,
+    pub validation_reason: String,
 }
 
 impl ConversionReport {
@@ -34,7 +41,29 @@ impl ConversionReport {
         let unverifiable = self.output_checks.iter().chain(self.source_checks.iter()).filter(|c| c.required && c.status == S::CannotVerify).count() as u32;
         let verified = self.validator.as_ref().is_some_and(|v| v.compliant) && self.readiness == Readiness::Verified;
         let needs_claim = self.options.standard != crate::options::OutputStandard::Pdf;
-        let statement = if !completed {
+        let source_failed = self.source_checks.iter().any(|c| c.required && c.status == S::Fail);
+        let out_failed = self.output_checks.iter().any(|c| c.required && c.status == S::Fail);
+        let val_failed = self.validator.as_ref().is_some_and(|v| !v.compliant);
+        let (state, state_label) = if self.status == JobStatus::Canceled {
+            ("canceled", "Canceled")
+        } else if self.config_rejected {
+            ("configurationRejected", "Configuration rejected: nothing was converted and no check ran")
+        } else if !completed && self.output_checks.is_empty() && source_failed {
+            ("sourcePreflightFailed", "Source preflight failed")
+        } else if !completed && self.output_checks.is_empty() {
+            ("conversionFailed", "Conversion failed")
+        } else if val_failed {
+            ("independentValidationFailed", "Independent validation failed")
+        } else if failed > 0 || out_failed {
+            ("outputPreflightFailed", "Output preflight failed: required checks failed")
+        } else if verified {
+            ("independentlyVerified", "Independently verified")
+        } else {
+            ("measuredChecksPassed", "Measured checks passed (not independently verified)")
+        };
+        let statement = if self.config_rejected {
+            format!("The configuration was rejected before conversion: {} No output was produced and no source or output check ran.", self.status_reason)
+        } else if !completed {
             "No output was published.".to_string()
         } else if failed > 0 {
             format!("An output file exists, but {failed} required check(s) failed: it is not print-ready.")
@@ -45,7 +74,8 @@ impl ConversionReport {
         } else {
             "Conversion completed and the measured checks passed. A plain PDF makes no standards claim.".to_string()
         };
-        Verdict { conversion_completed: completed, measured_checks_passed: completed && failed == 0, unverified_compliance: completed && needs_claim && !verified, independently_verified: verified, required_checks_failed: failed, required_checks_unverifiable: unverifiable, statement }
+        let (validation, validation_reason) = (self.validation.outcome.clone(), self.validation.reason.clone());
+        Verdict { state: state.into(), state_label: state_label.into(), validation, validation_reason, conversion_completed: completed, measured_checks_passed: completed && failed == 0, unverified_compliance: completed && needs_claim && !verified, independently_verified: verified, required_checks_failed: failed, required_checks_unverifiable: unverifiable, statement }
     }
 
     /// The ten report sections: (title, lines). Lines starting with "- " are bullets.
@@ -61,7 +91,9 @@ impl ConversionReport {
             format!("- Measured checks passed: {}", yn(v.measured_checks_passed)),
             format!("- Unverified compliance with {}: {}", self.options.standard.label(), yn(v.unverified_compliance)),
             format!("- Independently verified: {}", yn(v.independently_verified)),
-            format!("- Required checks failed: {}   Required checks that could not be verified: {}", v.required_checks_failed, v.required_checks_unverifiable),
+            if self.config_rejected { "- Required checks: none were run (the configuration was rejected first)".into() } else { format!("- Required checks failed: {}   Required checks that could not be verified: {}", v.required_checks_failed, v.required_checks_unverifiable) },
+            format!("- State: {}", v.state_label),
+            format!("- Independent validation: {}{}", if v.validation.is_empty() { "not reached" } else { v.validation.as_str() }, if v.validation_reason.is_empty() { String::new() } else { format!(" - {}", v.validation_reason) }),
             if self.marked_unverified { "UNVERIFIED DIAGNOSTIC OUTPUT: the published file is marked and is not print-ready.".into() } else { String::new() },
             "A Ghostscript exit code or a PDF/X identifier is not evidence of standards compliance.".into(),
         ].into_iter().filter(|l| !l.is_empty()).collect()));
@@ -131,7 +163,7 @@ impl ConversionReport {
             Some(vr) => ind.push(format!("{} {} against {}: {} ({})", vr.tool, vr.version, vr.flavour, if vr.compliant { "COMPLIANT" } else { "NOT COMPLIANT" }, vr.summary)),
             None => ind.push(match self.options.standard {
                 s if s.is_x() => "No independent validator exists in this application for PDF/X: PDF/X output always stays unverified. veraPDF validates PDF/A only.".to_string(),
-                s if s.is_a() => "No independent validator ran. Configure veraPDF (Settings) to validate PDF/A output.".to_string(),
+                s if s.is_a() => if self.validation.reason.is_empty() { "No independent validator ran.".to_string() } else { self.validation.reason.clone() },
                 _ => "A plain PDF has no standard to validate against.".to_string(),
             }),
         }

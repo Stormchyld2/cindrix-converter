@@ -41,6 +41,19 @@ pub fn source_checks(src: &PdfInspection, o: &ConversionOptions, printer: Option
             .measured(format!("{} pages, PDF {}", src.page_count, src.header_version))
             .tool("lopdf inspector"),
     );
+    // the configuration that would actually be used (CV-AT-014): the same validation the engine applies before converting
+    let mut conflicts = o.validate();
+    if let Some(p) = printer {
+        conflicts.extend(p.incompatibilities(o));
+    }
+    v.push(if conflicts.is_empty() {
+        CheckResult::new("src.config", "Conversion configuration is valid", S::Pass, "the selected standard, colour mode, profiles and printer profile are compatible; the source can be converted with them").tool("configuration validation")
+    } else {
+        CheckResult::new("src.config", "Conversion configuration is valid", S::Fail, "the selected configuration would be rejected before any conversion starts; this is about the settings, not about the source file")
+            .measured(format!("{} incompatibility(ies)", conflicts.len()))
+            .evidence(conflicts.iter().map(|c| format!("{}: {}", c.field, c.message)).collect())
+            .tool("configuration validation")
+    });
     let missing_trim: Vec<u32> = src.pages.iter().filter(|p| p.trim.is_none() && p.art.is_none()).map(|p| p.index).collect();
     if missing_trim.is_empty() {
         v.push(CheckResult::new("src.trim", "TrimBox present on every page", S::Pass, "all pages define TrimBox/ArtBox").tool("lopdf inspector"));
@@ -605,8 +618,9 @@ pub fn output_checks(c: &OutputCtx) -> Vec<CheckResult> {
                 "Independent standards validation",
                 S::CannotVerify,
                 match c.validator_error {
-                    Some(e) => format!("An independent validator is configured but failed to run ({e}); {} is NOT verified.", std.label()),
-                    None => format!("No independent validator is configured for {}. The identifiers and structure above are not a certification.", std.label()),
+                    Some(e) => format!("The independent validator was found but could not run ({e}); {} is NOT verified.", std.label()),
+                    None if std.is_a() => format!("Independent validation was not performed: no PDF/A validator (veraPDF with its Java runtime) was found in the application's validators folder or at the path set in Settings. {} is NOT verified.", std.label()),
+                    None => format!("Independent validation was not performed: no independent validator exists in this application for {} (veraPDF validates PDF/A only). The identifiers and structure above are not a certification.", std.label()),
                 },
             )
             .optional()
