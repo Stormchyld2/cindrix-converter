@@ -173,6 +173,8 @@ async function scMain(spec: Spec, rec: Rec) {
   }
   // CV-AT-012/013: profile limits, modified indication and restore, incompatible selections
   {
+    const keepPrinter = app.settings!.printerId;
+    const keepOptions = JSON.parse(JSON.stringify(app.settings!.options));
     await setPrinter("kdp-interior");
     await sleep(900);
     const lim = q('[data-testid="ppi-limits"]');
@@ -192,6 +194,11 @@ async function scMain(spec: Spec, rec: Rec) {
     await setPrinter("generic-pdf");
     await sleep(900);
     rec("generic-pdf-accepts-pdfa", !app.conflicts.some((c) => /does not accept/i.test(c.message)), app.conflicts.map((c) => c.message).join(" | ").slice(0, 200));
+    // leave the settings as they were: later scenarios share the persisted settings
+    app.settings!.printerId = keepPrinter;
+    app.settings!.options = keepOptions;
+    scheduleSave();
+    await sleep(500);
   }
   for (const id of ["convert", "preflight", "profiles", "recipes", "icc", "settings", "history"] as const) {
     app.screen = id;
