@@ -1,7 +1,8 @@
 name: windows-validation
 
 # Real Windows + WebView2 validation. Nothing built here is published: only small text/PNG evidence is
-# uploaded as workflow artifacts; the Ghostscript-bundled portable build is NEVER uploaded.
+# uploaded as workflow artifacts, plus the portable ZIP artifact. Owner released the private-repository guard on 2026-12-29;
+# the repository is public, so the ZIP artifact is downloadable by signed-in GitHub users.
 on:
   workflow_dispatch:
   push:
@@ -15,14 +16,6 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-
-      - name: Repository must be private before anything is uploaded
-        shell: pwsh
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          $priv = gh api repos/${{ github.repository }} --jq .private
-          "repository private = $priv"
-          if ($priv -ne "true") { throw "Repository is not private: refusing to build or upload the portable bundle" }
 
       - name: Record environment and prove no Ghostscript is preinstalled
         shell: pwsh
