@@ -1106,6 +1106,23 @@ fn export_report(st: State<AppState>, job_id: String, format: String, path: Stri
     std::fs::write(path, data).map_err(s)
 }
 
+/// Export the source preflight report (the same renderer as the conversion report). `format`: md | pdf | json.
+#[tauri::command]
+fn export_preflight_report(report: cindrix_core::reportdoc::PreflightReport, format: String, path: String) -> Result<(), String> {
+    let data = match format.as_str() {
+        "md" => report.to_markdown().into_bytes(),
+        "pdf" => report.to_pdf(),
+        _ => serde_json::to_vec_pretty(&report).map_err(s)?,
+    };
+    std::fs::write(path, data).map_err(s)
+}
+
+/// The preflight report's sections, exactly as exported (shown in the application first).
+#[tauri::command]
+fn preflight_report_view(report: cindrix_core::reportdoc::PreflightReport) -> Vec<(String, Vec<String>)> {
+    report.sections()
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReportView {
@@ -1407,6 +1424,8 @@ pub fn run() {
             history_clear,
             get_report,
             export_report,
+            export_preflight_report,
+            preflight_report_view,
             report_view,
             open_path,
             file_sha256,

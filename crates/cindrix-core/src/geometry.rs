@@ -299,7 +299,7 @@ pub struct BoxDiff {
 
 impl BoxDiff {
     pub fn describe(&self) -> String {
-        format!("p{}: {} expected {} actual {}", self.page, self.name, fmt_opt(self.expected), fmt_opt(self.actual))
+        format!("p{}: {} authorised target {} but actual output {}", self.page, self.name, fmt_opt(self.expected), fmt_opt(self.actual))
     }
 }
 

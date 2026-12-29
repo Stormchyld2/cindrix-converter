@@ -125,7 +125,11 @@ impl ConversionReport {
             }
             checks.iter().map(|c| format!("- [{:?}{}] {}: {}{}{}", c.status, if c.required { "" } else { ", info" }, c.title, c.reason, c.measured.as_ref().map(|m| format!(" | measured {m}")).unwrap_or_default(), c.expected.as_ref().map(|m| format!(" | expected {m}")).unwrap_or_default())).collect()
         };
-        out.push(("4. Original source findings".into(), table(&self.source_checks)));
+        out.push(("4. Original source findings".into(), {
+            let mut t = vec!["These findings describe the original file. Items marked 'measured against your selected settings' compare it with the standard and correction settings chosen for this job; planned corrections (section 5) may change them in the output.".to_string()];
+            t.extend(table(&self.source_checks));
+            t
+        }));
 
         let mut planned: Vec<String> = self.planned_corrections.iter().map(|r| format!("- [{:?}] {}: {}", r.category, r.title, r.finding)).collect();
         if planned.is_empty() {
@@ -187,6 +191,10 @@ impl ConversionReport {
         if self.engine_messages.is_empty() {
             eng.push("The engine printed no warnings or errors.".into());
         }
+        if !self.engine_messages.is_empty() {
+            let (w, e) = (self.engine_messages.iter().filter(|m| m.level == "warning").map(|m| m.count).sum::<u32>(), self.engine_messages.iter().filter(|m| m.level == "error").map(|m| m.count).sum::<u32>());
+            eng.push(format!("{} message line(s) in {} distinct message(s) ({} warning line(s), {} error line(s)); every distinct message is listed.", w + e, self.engine_messages.len(), w, e));
+        }
         for m in &self.engine_messages {
             eng.push(format!("- [{}] {}{}", m.level, m.text, if m.count > 1 { format!(" (x{})", m.count) } else { String::new() }));
         }
@@ -196,77 +204,167 @@ impl ConversionReport {
     }
 
     pub fn to_markdown(&self) -> String {
-        let mut s = String::from("# Cindrix Converter report\n");
-        for (title, lines) in self.sections() {
-            s.push_str(&format!("\n## {title}\n\n"));
-            for l in lines {
-                s.push_str(&l.replace('\n', " "));
-                s.push('\n');
-                if !l.starts_with("- ") {
-                    s.push('\n');
-                }
-            }
-        }
-        s
+        render_markdown("Cindrix Converter report", &self.sections())
     }
 
     /// A printable PDF of the same ten sections (text only, Courier).
     pub fn to_pdf(&self) -> Vec<u8> {
-        const COLS: usize = 92;
-        const PER_PAGE: usize = 62;
-        let mut rows: Vec<(bool, String)> = vec![(true, "Cindrix Converter report".into()), (false, String::new())];
-        for (title, lines) in self.sections() {
-            rows.push((false, String::new()));
-            rows.push((true, title));
-            for l in lines {
-                let mut cur = String::new();
-                let indent = if l.starts_with("- ") { "  " } else { "" };
-                for w in l.split_whitespace() {
-                    let w: Vec<char> = w.chars().collect();
-                    for chunk in w.chunks(COLS - 4) {
-                        let word: String = chunk.iter().collect();
-                        if cur.chars().count() + word.chars().count() + 1 > COLS && !cur.is_empty() {
-                            rows.push((false, std::mem::take(&mut cur)));
-                            cur = indent.to_string();
-                        }
-                        if !cur.is_empty() && !cur.ends_with(' ') {
-                            cur.push(' ');
-                        }
-                        cur.push_str(&word);
-                    }
-                }
-                rows.push((false, cur));
+        render_pdf("Cindrix Converter report", &format!("job {}", self.job_id), &self.sections())
+    }
+}
+
+/// Markdown for a list of (title, lines) sections; shared by the conversion report and the source preflight report.
+pub fn render_markdown(title: &str, sections: &[(String, Vec<String>)]) -> String {
+    let mut s = format!("# {title}\n");
+    for (t, lines) in sections {
+        s.push_str(&format!("\n## {t}\n\n"));
+        for l in lines {
+            s.push_str(&l.replace('\n', " "));
+            s.push('\n');
+            if !l.starts_with("- ") {
+                s.push('\n');
             }
         }
-        let esc = |t: &str| -> String {
-            let mut o = String::new();
-            for c in t.chars() {
-                match c {
-                    '(' | ')' | '\\' => {
-                        o.push('\\');
-                        o.push(c);
+    }
+    s
+}
+
+/// Printable text PDF (Courier) for a list of sections. `footer_id` appears in every page footer.
+pub fn render_pdf(title: &str, footer_id: &str, sections: &[(String, Vec<String>)]) -> Vec<u8> {
+    const COLS: usize = 92;
+    const PER_PAGE: usize = 62;
+    let mut rows: Vec<(bool, String)> = vec![(true, title.to_string()), (false, String::new())];
+    for (t, lines) in sections {
+        rows.push((false, String::new()));
+        rows.push((true, t.clone()));
+        for l in lines {
+            let mut cur = String::new();
+            let indent = if l.starts_with("- ") { "  " } else { "" };
+            for w in l.split_whitespace() {
+                let w: Vec<char> = w.chars().collect();
+                for chunk in w.chunks(COLS - 4) {
+                    let word: String = chunk.iter().collect();
+                    if cur.chars().count() + word.chars().count() + 1 > COLS && !cur.is_empty() {
+                        rows.push((false, std::mem::take(&mut cur)));
+                        cur = indent.to_string();
                     }
-                    c if (c as u32) >= 32 && (c as u32) < 127 => o.push(c),
-                    c if (c as u32) >= 160 && (c as u32) < 256 => o.push_str(&format!("\\{:03o}", c as u32)),
-                    _ => o.push('?'),
+                    if !cur.is_empty() && !cur.ends_with(' ') {
+                        cur.push(' ');
+                    }
+                    cur.push_str(&word);
                 }
             }
-            o
-        };
-        let total = rows.len().div_ceil(PER_PAGE).max(1);
-        let pages: Vec<PageSpec> = rows
-            .chunks(PER_PAGE)
-            .enumerate()
-            .map(|(i, chunk)| {
-                let mut c = String::from("BT 11.5 TL 50 750 Td\n");
-                for (bold, t) in chunk {
-                    c.push_str(&format!("/{} {} Tf ({}) Tj T*\n", if *bold { "F2" } else { "F1" }, if *bold { 11 } else { 9 }, esc(t)));
+            rows.push((false, cur));
+        }
+    }
+    let esc = |t: &str| -> String {
+        let mut o = String::new();
+        for c in t.chars() {
+            match c {
+                '(' | ')' | '\\' => {
+                    o.push('\\');
+                    o.push(c);
                 }
-                c.push_str("ET\n");
-                c.push_str(&format!("BT /F1 8 Tf 50 30 Td (Page {} of {}  |  job {}  |  generated by Cindrix Converter) Tj ET\n", i + 1, total, esc(&self.job_id)));
-                PageSpec::new([0.0, 0.0, 612.0, 792.0], c).resources("/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >> /F2 << /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >> >>")
-            })
-            .collect();
-        build_document(&pages, |_| {})
+                c if (c as u32) >= 32 && (c as u32) < 127 => o.push(c),
+                c if (c as u32) >= 160 && (c as u32) < 256 => o.push_str(&format!("\\{:03o}", c as u32)),
+                _ => o.push('?'),
+            }
+        }
+        o
+    };
+    let total = rows.len().div_ceil(PER_PAGE).max(1);
+    let pages: Vec<PageSpec> = rows
+        .chunks(PER_PAGE)
+        .enumerate()
+        .map(|(i, chunk)| {
+            let mut c = String::from("BT 11.5 TL 50 750 Td\n");
+            for (bold, t) in chunk {
+                c.push_str(&format!("/{} {} Tf ({}) Tj T*\n", if *bold { "F2" } else { "F1" }, if *bold { 11 } else { 9 }, esc(t)));
+            }
+            c.push_str("ET\n");
+            c.push_str(&format!("BT /F1 8 Tf 50 30 Td (Page {} of {}  |  {}  |  generated by Cindrix Converter) Tj ET\n", i + 1, total, esc(footer_id)));
+            PageSpec::new([0.0, 0.0, 612.0, 792.0], c).resources("/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >> /F2 << /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >> >>")
+        })
+        .collect();
+    build_document(&pages, |_| {})
+}
+
+/// The source preflight report (before any conversion). It is a measurement of the SOURCE file against the selected
+/// configuration: nothing was converted, so nothing is said about an output file.
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreflightReport {
+    pub generated_at: String,
+    pub path: String,
+    pub mode: String,
+    pub options: crate::options::ConversionOptions,
+    pub printer_name: Option<String>,
+    pub inspection: crate::inspect::PdfInspection,
+    pub checks: Vec<CheckResult>,
+    pub ink: Option<crate::analysis::InkReport>,
+    pub remedies: Vec<crate::remedies::Remedy>,
+}
+
+impl PreflightReport {
+    pub fn sections(&self) -> Vec<(String, Vec<String>)> {
+        let o = &self.options;
+        let src = self.mode == "source";
+        let i = &self.inspection;
+        let yn = |b: bool| if b { "yes" } else { "no" };
+        let failed = self.checks.iter().filter(|c| c.required && c.status == S::Fail).count();
+        let warn = self.checks.iter().filter(|c| c.status == S::Warning).count();
+        let unver = self.checks.iter().filter(|c| c.required && c.status == S::CannotVerify).count();
+        let mut out: Vec<(String, Vec<String>)> = vec![];
+        out.push(("1. What this report is".into(), vec![
+            if src { "Source preflight: the file below was measured BEFORE conversion against the selected configuration. Nothing was converted and no output exists, so no statement is made about an output file.".to_string() } else { "Preflight of an existing file against the selected standard and profile. It is not a conversion report.".to_string() },
+            format!("- Required checks failed: {failed}; warnings: {warn}; required checks that could not be verified: {unver}"),
+            "- Independent standards validation was not performed by a preflight. A PDF/X identifier or Ghostscript exit code is not evidence of compliance.".into(),
+            "- The file was only read; it is never modified.".into(),
+        ]));
+        out.push(("2. File".into(), vec![
+            format!("- Path: {}", self.path),
+            format!("- Generated: {}", self.generated_at),
+            format!("- {} pages, {} bytes, PDF {}{}", i.page_count, i.size_bytes, i.header_version, i.gts_pdfx_version.as_ref().map(|v| format!(", declares {v}")).unwrap_or_default()),
+            format!("- Encrypted: {}; fonts {} ({} not embedded); images {}", yn(i.encrypted), i.fonts.len(), i.fonts.iter().filter(|f| !f.embedded).count(), i.images.len()),
+        ]));
+        out.push(("3. Configuration measured against".into(), vec![
+            format!("- Standard {}; colour mode {:?}; strict {}", o.standard.label(), o.color_mode, yn(o.strict)),
+            format!("- Destination profile: {}", o.icc.as_ref().map(|x| x.display_name().to_string()).unwrap_or_else(|| "none".into())),
+            format!("- Printer profile: {}", self.printer_name.clone().unwrap_or_else(|| "none".into())),
+            format!("- Effective resolution limits (ppi): minimum {} colour / {} gray / {} mono (0 = not checked), maximum {} ({})", o.min_effective_ppi_warn, o.min_effective_ppi_gray, o.min_effective_ppi_mono, o.max_effective_ppi_warn, if o.max_effective_ppi_enforced { "required" } else { "advisory / unset" }),
+            format!("- Total-ink limit {}", o.tac_limit.map(|t| format!("{t}%")).unwrap_or_else(|| "none".into())),
+        ]));
+        let findings: Vec<String> = self.checks.iter().flat_map(|c| {
+            let mut v = vec![format!("- [{:?}{}] {}{}: {}{}{}", c.status, if c.required { "" } else { ", info" }, c.title, if c.against_config { " (measured against your selected settings)" } else { "" }, c.reason, c.measured.as_ref().map(|m| format!(" | measured {m}")).unwrap_or_default(), c.expected.as_ref().map(|m| format!(" | expected {m}")).unwrap_or_default())];
+            v.extend(c.evidence.iter().map(|e| format!("- detail: {e}")));
+            v
+        }).collect();
+        out.push(("4. Findings".into(), if findings.is_empty() { vec!["(none recorded)".into()] } else { findings }));
+        let planned: Vec<String> = self.remedies.iter().map(|r| format!("- [{:?}] {}: {}", r.category, r.title, r.finding)).collect();
+        out.push(("5. Planned corrections (not yet applied)".into(), if planned.is_empty() { vec!["None planned.".into()] } else { planned }));
+        out.push(("6. Ink coverage of the SOURCE".into(), match &self.ink {
+            Some(k) => vec![
+                format!("- Measured on the source file before conversion: local maximum {:.0}% on page {}; configured limit {}; pages over the limit: {}.", k.max_tac, k.max_tac_page, k.limit.map(|l| format!("{l}%")).unwrap_or_else(|| "none".into()), if k.pages_over_limit.is_empty() { "none".into() } else { k.pages_over_limit.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ") }),
+                "- This is NOT a measurement of the converted output: conversion changes ink values, and the output is measured again after conversion. It does not show that the output meets the limit.".into(),
+                format!("- Method: {}", k.method),
+            ],
+            None => vec!["Ink coverage was not measured. No ink statement is made about the source or any output.".into()],
+        }));
+        let mut imgs: Vec<String> = i.images.iter().filter(|m| m.ppi_x.is_some()).take(500).map(|m| format!("- p{} {} {}x{} px, {} bpc, {}: {:.1} ppi at placed size{}", m.page, m.name, m.width, m.height, m.bpc, m.color_space, m.ppi_x.unwrap_or(0.0).min(m.ppi_y.unwrap_or(f64::MAX)), match (m.placed_w_pt, m.placed_h_pt) { (Some(w), Some(h)) => format!(" ({:.2} x {:.2} in)", w / 72.0, h / 72.0), _ => String::new() })).collect();
+        if imgs.is_empty() {
+            imgs.push("No image with a determinable placed size.".into());
+        } else if i.images.len() > 500 {
+            imgs.push(format!("... {} more image(s) not listed", i.images.len() - 500));
+        }
+        out.push(("7. Images and effective resolution".into(), imgs));
+        out
+    }
+
+    pub fn to_markdown(&self) -> String {
+        render_markdown("Cindrix Converter source preflight report", &self.sections())
+    }
+
+    pub fn to_pdf(&self) -> Vec<u8> {
+        render_pdf("Cindrix Converter source preflight report", "preflight", &self.sections())
     }
 }

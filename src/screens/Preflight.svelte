@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { api, pickFile, saveAs } from "../lib/api";
-  import { app, toast, errText } from "../lib/state.svelte";
+  import { api, pickFile, saveAs, exportPreflightReport, preflightReportView } from "../lib/api";
+  import { app, toast, errText, printer } from "../lib/state.svelte";
   import type { PreflightResult } from "../lib/types";
   import { bytes, fmtBox, readinessText, standardLabel } from "../lib/format";
   import ChecksList from "../components/ChecksList.svelte";
@@ -10,16 +10,35 @@
   let withInk = $state(!!app.engine?.ok);
   let res = $state<PreflightResult | null>(null);
   let busy = $state(false);
+  let ran = $state<{ options: unknown; printerName: string | null; mode: string; path: string } | null>(null);
+  let view = $state<[string, string[]][] | null>(null);
+  let showReport = $state(false);
   let tab = $state<"checks" | "pages" | "fonts" | "images" | "color" | "ink">("checks");
   const s = $derived(app.settings!);
 
   async function pick() { const f = await pickFile("PDF", ["pdf"]); if (f) { path = f; } }
   async function run() {
     if (!path) return;
-    busy = true; res = null;
-    try { res = await api.preflight(path, $state.snapshot(s.options) as never, s.printerId, mode, withInk); }
+    busy = true; res = null; view = null; showReport = false;
+    try {
+      const o = $state.snapshot(s.options);
+      res = await api.preflight(path, o as never, s.printerId, mode, withInk);
+      ran = { options: o, printerName: printer(s.printerId)?.name ?? null, mode, path };
+    }
     catch (e) { toast("error", errText(e)); }
     busy = false;
+  }
+  const reportObj = () => (res && ran ? { generatedAt: new Date().toISOString(), path: ran.path, mode: ran.mode, options: ran.options, printerName: ran.printerName, inspection: res.inspection, checks: res.checks, ink: res.ink, remedies: res.remedies } : null);
+  async function openReport() {
+    const r = reportObj();
+    if (!r) return;
+    try { view = await preflightReportView(r); showReport = true; } catch (e) { toast("error", errText(e)); }
+  }
+  async function exportReport(fmt: "md" | "pdf" | "json") {
+    const r = reportObj();
+    if (!r) return;
+    const p = await saveAs(`preflight-report.${fmt}`, fmt);
+    if (p) { try { await exportPreflightReport(r, fmt, p); toast("info", "Saved."); } catch (e) { toast("error", errText(e)); } }
   }
   async function exportJson() {
     if (!res) return;
@@ -36,9 +55,23 @@
       <select bind:value={mode} style="width:420px"><option value="source">Check as a source file (against current settings)</option><option value="file">Check as a converted/final file (verify against the target)</option></select>
       <label class="hint" style="width:auto"><input type="checkbox" bind:checked={withInk} disabled={!app.engine?.ok} /> Measure ink coverage (needs the engine; slower)</label>
       <button class="primary" data-testid="pf-run" onclick={run} disabled={!path || busy}>{busy ? "Analyzing…" : "Run Preflight"}</button>
-      <button onclick={exportJson} disabled={!res}>Export JSON</button></div>
+      <button onclick={exportJson} disabled={!res}>Export raw JSON</button>
+      <button data-testid="pf-report" onclick={openReport} disabled={!res}>Source report…</button></div>
     <div class="hint">Target: {standardLabel[s.options.standard]} · printer profile {s.printerId}. Standalone preflight never modifies the file.</div>
   </div>
+  {#if showReport && view}
+    <div class="card" data-testid="pf-report-view">
+      <div class="row"><b>Source preflight report</b><span style="flex:1"></span>
+        <button data-testid="pf-export-md" onclick={() => exportReport("md")}>Export Markdown</button>
+        <button data-testid="pf-export-pdf" onclick={() => exportReport("pdf")}>Export PDF</button>
+        <button data-testid="pf-export-json" onclick={() => exportReport("json")}>Export JSON</button>
+        <button onclick={() => (showReport = false)}>Close</button></div>
+      {#each view as [title, lines]}
+        <details open><summary><b>{title}</b></summary>
+          {#each lines as l}<div class="mono" style="white-space:pre-wrap;overflow-wrap:anywhere">{l}</div>{/each}</details>
+      {/each}
+    </div>
+  {/if}
   {#if res && i}
     <div class="card"><b data-testid="pf-readiness">{readinessText[res.readiness]}</b>
       <div class="hint">{i.pageCount} pages · {bytes(i.sizeBytes)} · PDF {i.headerVersion}{i.gtsPdfxVersion ? ` · declares ${i.gtsPdfxVersion}` : ""}{i.xmpPdfaPart ? ` · declares PDF/A part ${i.xmpPdfaPart}` : ""}. Declared labels are not proof of compliance.</div></div>

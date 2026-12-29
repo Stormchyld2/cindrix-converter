@@ -28,6 +28,10 @@ pub struct CheckResult {
     pub evidence: Vec<String>,
     /// Whether the active requirements make this check mandatory.
     pub required: bool,
+    /// True when the verdict depends on the selected configuration (standard, colour mode, correction settings) rather than
+    /// being a property of the source file alone: such a finding describes the file measured against those settings.
+    #[serde(default)]
+    pub against_config: bool,
 }
 
 impl CheckResult {
@@ -42,6 +46,7 @@ impl CheckResult {
             tool: format!("cindrix-core {}", env!("CARGO_PKG_VERSION")),
             evidence: vec![],
             required: true,
+            against_config: false,
         }
     }
     pub fn measured(mut self, m: impl Into<String>) -> Self {

@@ -23,12 +23,15 @@ pub const INK_DPI: u32 = 100;
 /// anti-aliasing). History: 40 dpi with no anti-aliasing
 /// (CV-AT-020) compared aliased vector text against smoothly rasterised flattened text and reported 4-32% unmatched edges for
 /// content that had not moved, while a genuine 3.6 pt shift of a text page stayed below 5%.
-pub const COMPARE_DPI: u32 = 72;
+pub const COMPARE_DPI: u32 = 40;
+/// Resolution of the anti-aliased second look at suspicious pages; displacement and unmatched-region diagnostics are measured here.
+pub const REFINE_DPI: u32 = 72;
 pub const COMPARE_ALPHA: u32 = 1;
 /// Pages whose first-pass mismatch exceeds this are re-rendered with 4x4 anti-aliasing before any verdict (vector text rendered
 /// aliased differs from the same text rasterised by flattening).
-pub const REFINE_ABOVE: f64 = 0.02;
+pub const REFINE_ABOVE: f64 = 0.005;
 pub const REFINE_ALPHA: u32 = 4;
+const HINT_MIN_GAIN: f64 = 0.03;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -215,6 +218,8 @@ pub struct PageCompare {
     pub refined: bool,
     #[serde(default)]
     pub mismatch_first_pass: Option<f64>,
+    #[serde(default)]
+    pub mismatch_refined: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -255,10 +260,11 @@ pub fn compare_visual(
         Ok(())
     })?;
     let mut res = Vec::new();
+    let mut hinted: std::collections::HashSet<usize> = Default::default();
     raster::render_stream_aa(engine, out, "pgmraw", COMPARE_DPI, COMPARE_ALPHA, cancel, &mut |i, r| {
         progress(i);
         let Some(s) = src_pages.get(i - 1) else {
-            res.push(PageCompare { page: i, same_size: false, src_px: (0, 0), out_px: (r.width, r.height), mismatch: 1.0, mean_abs_diff: 255.0, unmatched_box_pt: None, best_shift_pt: None, mismatch_after_shift: None, shift_estimate: None, refined: false, mismatch_first_pass: None });
+            res.push(PageCompare { page: i, same_size: false, src_px: (0, 0), out_px: (r.width, r.height), mismatch: 1.0, mean_abs_diff: 255.0, unmatched_box_pt: None, best_shift_pt: None, mismatch_after_shift: None, shift_estimate: None, refined: false, mismatch_first_pass: None, mismatch_refined: None });
             return Ok(());
         };
         let same = s.width == r.width && s.height == r.height;
@@ -267,20 +273,20 @@ pub fn compare_visual(
             let dw = s.width.abs_diff(r.width);
             let dh = s.height.abs_diff(r.height);
             if dw > 1 || dh > 1 {
-                res.push(PageCompare { page: i, same_size: false, src_px: (s.width, s.height), out_px: (r.width, r.height), mismatch: 1.0, mean_abs_diff: 255.0, unmatched_box_pt: None, best_shift_pt: None, mismatch_after_shift: None, shift_estimate: None, refined: false, mismatch_first_pass: None });
+                res.push(PageCompare { page: i, same_size: false, src_px: (s.width, s.height), out_px: (r.width, r.height), mismatch: 1.0, mean_abs_diff: 255.0, unmatched_box_pt: None, best_shift_pt: None, mismatch_after_shift: None, shift_estimate: None, refined: false, mismatch_first_pass: None, mismatch_refined: None });
                 return Ok(());
             }
         }
         let w = s.width.min(r.width);
         let h = s.height.min(r.height);
         let (mism, edges) = edge_mismatch(s, &r, w, h);
-        let shift_estimate = estimate_shift(s, &r, w, h);
-        let (mut ubox, mut bshift, mut after) = (None, None, None);
-        if mism > DIAG_MIN_MISMATCH {
-            let d = diagnose(s, &r, w, h);
-            ubox = d.0;
-            bshift = d.1;
-            after = d.2;
+        // diagnostics (unmatched region, displacement) come from the anti-aliased second look, only for suspicious pages
+        let (shift_estimate, ubox, bshift, after) = (None, None, None, None);
+        // a cheap displacement hint at the coarse resolution decides whether the page needs the second look even when its
+        // edge mismatch is tiny (a small uniform shift of dense text stays within the 1 px edge tolerance)
+        let hint = estimate_shift(s, &r, w, h, COMPARE_DPI).is_some_and(|e| e.dx_pt.abs().max(e.dy_pt.abs()) >= 72.0 / COMPARE_DPI as f64 - 1e-9 && e.corr_at_shift - e.corr_at_zero >= HINT_MIN_GAIN);
+        if hint {
+            hinted.insert(i);
         }
         let mut absd = 0u64;
         for y in 0..h {
@@ -303,6 +309,7 @@ pub fn compare_visual(
             shift_estimate,
             refined: false,
             mismatch_first_pass: None,
+            mismatch_refined: None,
         });
         Ok(())
     })?;
@@ -310,15 +317,15 @@ pub fn compare_visual(
         return Err(format!("visual comparison: source rendered {} pages, output {}", src_pages.len(), res.len()));
     }
     // second pass: anti-aliased re-render of the suspicious pages only
-    let suspicious: Vec<usize> = res.iter().filter(|p| p.same_size && p.mismatch > REFINE_ABOVE).map(|p| p.page).collect();
+    let suspicious: Vec<usize> = res.iter().filter(|p| p.same_size && (p.mismatch > REFINE_ABOVE || hinted.contains(&p.page))).map(|p| p.page).collect();
     if !suspicious.is_empty() {
         drop(src_pages);
         let mut refined_src: Vec<Raster> = Vec::new();
-        raster::render_pages_aa(engine, src, "pgmraw", COMPARE_DPI, REFINE_ALPHA, Some(&suspicious), cancel, &mut |_, r| {
+        raster::render_pages_aa(engine, src, "pgmraw", REFINE_DPI, REFINE_ALPHA, Some(&suspicious), cancel, &mut |_, r| {
             refined_src.push(r);
             Ok(())
         })?;
-        raster::render_pages_aa(engine, out, "pgmraw", COMPARE_DPI, REFINE_ALPHA, Some(&suspicious), cancel, &mut |i, r| {
+        raster::render_pages_aa(engine, out, "pgmraw", REFINE_DPI, REFINE_ALPHA, Some(&suspicious), cancel, &mut |i, r| {
             let Some(s) = refined_src.get(i - 1) else { return Ok(()) };
             let page = suspicious[i - 1];
             let (w, h) = (s.width.min(r.width), s.height.min(r.height));
@@ -332,15 +339,21 @@ pub fn compare_visual(
                     absd += s.data[y * s.width + x].abs_diff(r.data[y * r.width + x]) as u64;
                 }
             }
-            let shift = estimate_shift(s, &r, w, h);
+            let shift = estimate_shift(s, &r, w, h, REFINE_DPI);
             let d = diagnose(s, &r, w, h);
             if let Some(pc) = res.iter_mut().find(|p| p.page == page) {
+                // A page is judged on the LOWER of the two metrics: vector text vs flattened raster differs in the aliased first
+                // pass but not in the anti-aliased one, while resampled/recompressed image detail differs in the anti-aliased
+                // pass but not in the coarse one. Real movement or clipping shows in both, and the displacement estimate
+                // (from the anti-aliased render) catches uniform shifts the edge metric under-reports.
                 pc.mismatch_first_pass = Some(pc.mismatch);
-                pc.mismatch = mism;
+                pc.mismatch_refined = Some(mism);
+                pc.mismatch = pc.mismatch.min(mism);
                 pc.mean_abs_diff = absd as f64 / (w * h) as f64;
-                pc.unmatched_box_pt = if mism > DIAG_MIN_MISMATCH { d.0 } else { None };
-                pc.best_shift_pt = if mism > DIAG_MIN_MISMATCH { d.1 } else { None };
-                pc.mismatch_after_shift = if mism > DIAG_MIN_MISMATCH { d.2 } else { None };
+                let m = pc.mismatch;
+                pc.unmatched_box_pt = if m > DIAG_MIN_MISMATCH { d.0 } else { None };
+                pc.best_shift_pt = if m > DIAG_MIN_MISMATCH { d.1 } else { None };
+                pc.mismatch_after_shift = if m > DIAG_MIN_MISMATCH { d.2 } else { None };
                 pc.shift_estimate = shift;
                 pc.refined = true;
             }
@@ -436,7 +449,7 @@ fn corr_at(a: &[f32], b: &[f32], w: usize, h: usize, dx: i32, dy: i32, step: usi
 
 /// Estimate a uniform page displacement (output relative to source) by correlating blurred darkness maps (x search, then y,
 /// then a local refinement). Insensitive to anti-aliasing and tone changes, sensitive to position.
-pub fn estimate_shift(a: &Raster, b: &Raster, w: usize, h: usize) -> Option<ShiftEstimate> {
+pub fn estimate_shift(a: &Raster, b: &Raster, w: usize, h: usize, dpi: u32) -> Option<ShiftEstimate> {
     let (da, db) = (blurred_darkness(a, w, h), blurred_darkness(b, w, h));
     let c0 = corr_at(&da, &db, w, h, 0, 0, 1);
     let c0c = corr_at(&da, &db, w, h, 0, 0, 3);
@@ -470,7 +483,7 @@ pub fn estimate_shift(a: &Raster, b: &Raster, w: usize, h: usize) -> Option<Shif
     if c0 == 0.0 && best.2 == 0.0 {
         return None;
     }
-    let pt = 72.0 / COMPARE_DPI as f64;
+    let pt = 72.0 / dpi as f64;
     // `b` moved by (dx, dy) matches `a`: the output content sits at (-dx, -dy) relative to the source
     Some(ShiftEstimate { dx_pt: -(best.0 as f64) * pt, dy_pt: -(best.1 as f64) * pt, corr_at_shift: best.2, corr_at_zero: c0 })
 }
@@ -480,7 +493,7 @@ const SHIFT_SEARCH_PX: i32 = 4;
 /// Returns (unmatched bounding box in points, best shift in points, mismatch left after that shift).
 #[allow(clippy::type_complexity)]
 fn diagnose(a: &Raster, b: &Raster, w: usize, h: usize) -> (Option<[f64; 4]>, Option<(f64, f64)>, Option<f64>) {
-    let pt = 72.0 / COMPARE_DPI as f64;
+    let pt = 72.0 / REFINE_DPI as f64;
     let ea = edge_map(a, w, h);
     let eb = edge_map(b, w, h);
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);

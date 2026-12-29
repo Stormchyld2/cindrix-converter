@@ -3,7 +3,7 @@
   import { api, saveAs } from "../lib/api";
   import { app, toast, errText } from "../lib/state.svelte";
   import type { Report, ReportView } from "../lib/types";
-  import { jobText, readinessText, fmtBox } from "../lib/format";
+  import { jobText, readinessText, fmtBox, plannedCategoryText } from "../lib/format";
   import ChecksList from "./ChecksList.svelte";
   import InkSummary from "./InkSummary.svelte";
   let report = $state<Report | null>(null);
@@ -60,9 +60,9 @@
         <details data-testid="report-sec-3"><summary><b>3. Settings used</b></summary>
           <div class="card">{#each lines(3) as l}<div>{l}</div>{/each}</div></details>
         <details open data-testid="report-sec-4"><summary><b>4. Original source findings</b></summary>
-          <div class="card"><ChecksList checks={report.sourceChecks} /></div></details>
+          <div class="card"><p class="hint">These findings describe the original file. Items marked “measured against your selected settings” compare it with the standard and correction settings chosen for this job; planned corrections (section 5) may change them in the output.</p><ChecksList checks={report.sourceChecks} /></div></details>
         <details data-testid="report-sec-5"><summary><b>5. Planned corrections</b> <span class="hint">{report.plannedCorrections?.length ?? 0} item(s)</span></summary>
-          <div class="card">{#each report.plannedCorrections ?? [] as r}<div><span class="chip">{r.category}</span> <b>{r.title}</b><div class="hint">{r.finding}</div></div>{:else}<div class="hint">None planned.</div>{/each}</div></details>
+          <div class="card">{#each report.plannedCorrections ?? [] as r}<div><span class="chip" style="white-space:normal">{plannedCategoryText[r.category] ?? r.category}</span> <b>{r.title}</b><div class="hint">{r.finding}</div></div>{:else}<div class="hint">None planned.</div>{/each}</div></details>
         <details open data-testid="report-sec-6"><summary><b>6. Applied corrections</b></summary>
           <div class="card">
             {#each report.appliedCorrections ?? [] as a}<div class="remedy"><span class="chip pass">{kindLabel[a.kind] ?? "applied"}</span><div><b>{a.title}</b> <span class="hint">pages {a.pageRanges}</span><div class="why">{a.detail}</div></div></div>{/each}
@@ -80,7 +80,7 @@
             {#if report.fonts?.length}<FontTable fonts={report.fonts} />{:else}<div class="hint">No fonts recorded.</div>{/if}
             {#if report.ink}<InkSummary ink={report.ink} path={report.outputPath ?? report.sourcePath} />{:else}<div class="hint">Ink coverage was not measured.</div>{/if}
           </div></details>
-        <details data-testid="report-sec-10"><summary><b>10. Engine log and warnings</b> <span class="hint">{report.engineMessages?.length ?? 0} message(s) · exit {report.gsExitCode ?? "–"}</span></summary>
+        <details data-testid="report-sec-10"><summary><b>10. Engine log and warnings</b> <span class="hint">{report.engineMessages?.length ?? 0} distinct message(s), {(report.engineMessages ?? []).reduce((a, m) => a + m.count, 0)} line(s) · exit {report.gsExitCode ?? "–"}</span></summary>
           <div class="card">
             {#each report.engineMessages ?? [] as m}<div class={m.level === "error" ? "err" : "mono"}>[{m.level}] {m.text}{m.count > 1 ? ` (×${m.count})` : ""}</div>{:else}<div class="hint">The engine printed no warnings or errors.</div>{/each}
             <h4>Arguments</h4><pre>{report.gsArgs.join("\n")}</pre>{#if report.gsStderrTail}<pre>{report.gsStderrTail}</pre>{/if}

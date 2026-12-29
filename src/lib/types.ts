@@ -222,6 +222,7 @@ export interface CheckResult {
   tool: string;
   evidence: string[];
   required: boolean;
+  againstConfig?: boolean;
 }
 export type Box = [number, number, number, number];
 export interface PageInfo {

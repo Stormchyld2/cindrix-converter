@@ -1027,7 +1027,7 @@ fn f_every_quality_preset_produces_the_resolutions_it_states() {
         assert_eq!(o.compression.preset, p);
         assert!(o.validate().is_empty(), "{:?}: {:?}", p, o.validate());
         let r = run(g, &job(&e, &input, o));
-        assert!(r.output_path.is_some(), "{}: {}", q.name, r.status_reason);
+        assert!(r.output_path.is_some(), "{}: {} {:?}", q.name, r.status_reason, r.output_checks.iter().filter(|c| c.id == "out.visual").collect::<Vec<_>>());
         let got: Vec<f64> = r.output_inspection.as_ref().unwrap().images.iter().map(|i| i.ppi_x.unwrap()).collect();
         let c = &q.compression;
         let want = [
@@ -1501,4 +1501,45 @@ fn cv_at_013_to_018_configuration_rejection_validation_states_and_reasons() {
         assert!(c.reason.contains("not performed") && !c.reason.contains("is configured"), "{}", c.reason);
         assert!(rp.to_markdown().contains(&rp.validation.reason));
     }
+}
+
+#[test]
+fn cv_at_019_source_preflight_report_exports_and_separates_source_from_output() {
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("fantasy_chapter.pdf");
+    let mut o = x_opts(OutputStandard::PdfX1a);
+    o.tac_limit = Some(300.0);
+    o.min_effective_ppi_warn = 300;
+    let (insp, checks) = cindrix_core::convert::preflight_only(&input, &o, None).unwrap();
+    let cancel = AtomicBool::new(false);
+    let ink = cindrix_core::analysis::analyze_ink(g, &input, o.tac_limit, &cancel, &mut |_| {}).unwrap();
+    let remedies = cindrix_core::remedies::remedies(&checks, &o);
+    let rep = cindrix_core::reportdoc::PreflightReport {
+        generated_at: "2026-12-29T00:00:00Z".into(),
+        path: input.display().to_string(),
+        mode: "source".into(),
+        options: o,
+        printer_name: None,
+        inspection: insp,
+        checks,
+        ink: Some(ink),
+        remedies,
+    };
+    let md = rep.to_markdown();
+    assert!(md.contains("measured BEFORE conversion") && md.contains("no output exists"), "{md}");
+    assert!(md.contains("NOT a measurement of the converted output"), "ink must be labelled as a source measurement");
+    assert!(md.contains("p17") && md.contains("288.0 ppi"), "the 288 ppi placement on page 17 is listed with page and image");
+    assert!(md.contains("below minimum - p17"), "{md}");
+    let pdf = rep.to_pdf();
+    let path = e.tmp.join("pf.pdf");
+    std::fs::write(&path, &pdf).unwrap();
+    assert!(inspect::inspect_pdf(&path).unwrap().page_count >= 1);
+    let json = serde_json::to_string(&rep).unwrap();
+    let back: cindrix_core::reportdoc::PreflightReport = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.sections(), rep.sections());
+    // without an ink measurement nothing is claimed about ink
+    let mut none = rep.clone();
+    none.ink = None;
+    assert!(none.to_markdown().contains("No ink statement is made"));
 }

@@ -133,6 +133,11 @@ pub fn source_checks(src: &PdfInspection, o: &ConversionOptions, printer: Option
             .optional()
             .tool("lopdf inspector"),
     );
+    for c in v.iter_mut() {
+        if matches!(c.id.as_str(), "src.config" | "src.trim" | "src.color" | "src.transparency" | "src.ppi" | "src.tac" | "src.printer" | "src.fonts") {
+            c.against_config = true;
+        }
+    }
     if let Some(pr) = printer {
         v.push(CheckResult::new("src.printer", "Printer profile", S::Pass, format!("{} v{}", pr.name, pr.version)).optional());
     }
@@ -179,7 +184,7 @@ pub fn engine_messages(stdout_and_err: &str) -> Vec<crate::report::EngineMessage
         let low = t.to_lowercase();
         let level = if low.starts_with("error") || low.contains("**** error") || low.starts_with("fatal") || low.contains("unrecoverable error") {
             "error"
-        } else if low.starts_with("warning") || l.contains("**** Warning") || low.starts_with("**** this file") || low.contains("substitut") && low.contains("font") {
+        } else if low.starts_with("warning") || l.contains("**** Warning") || low.starts_with("**** this file") || low.contains("substitut") && low.contains("font") || low.contains("not found") || low.contains("can't") || low.contains("cannot") {
             "warning"
         } else {
             continue;
@@ -196,7 +201,7 @@ pub fn engine_messages(stdout_and_err: &str) -> Vec<crate::report::EngineMessage
             }
         }
     }
-    order.into_iter().take(60).map(|k| { let (level, count) = seen.remove(&k).unwrap(); crate::report::EngineMessage { level, text: k, count } }).collect()
+    order.into_iter().map(|k| { let (level, count) = seen.remove(&k).unwrap(); crate::report::EngineMessage { level, text: k, count } }).collect()
 }
 
 /// Source fonts that are not embedded and have no metric-compatible built-in equivalent: the engine can only guess.
@@ -261,7 +266,7 @@ pub fn visual_check(src: &PdfInspection, out: &PdfInspection, compare: Option<&[
             let worst = cmp.iter().map(|p| p.mismatch).fold(0.0f64, f64::max);
             let bad: Vec<&PageCompare> = cmp.iter().filter(|p| !p.same_size || p.mismatch > 0.05 || p.displaced()).collect();
             let r = if bad.is_empty() {
-                CheckResult::new("out.visual", "Content alignment (render comparison)", S::Pass, format!("source and output renders agree at {} dpi with anti-aliasing (unmatched edge fraction <= 5%; a 2 px / 2 pt shift of text pages measured 9-10%)", crate::analysis::COMPARE_DPI))
+                CheckResult::new("out.visual", "Content alignment (render comparison)", S::Pass, format!("source and output renders agree ({} dpi first look; pages above 0.5% unmatched edges are re-checked at {} dpi with anti-aliasing and a displacement estimate; limit 5% unmatched edges per page and 2 pt uniform displacement)", crate::analysis::COMPARE_DPI, crate::analysis::REFINE_DPI))
             } else {
                 let flattened = |pg: usize| src.pages.get(pg - 1).is_some_and(|p| p.uses_transparency()) && out.pages.get(pg - 1).is_some_and(|p| !p.uses_transparency());
                 let ev: Vec<String> = bad
@@ -273,7 +278,7 @@ pub fn visual_check(src: &PdfInspection, out: &PdfInspection, compare: Option<&[
                         } else if !p.same_size {
                             format!("p{}: rendered size differs: source {}x{} px, output {}x{} px at {} dpi (a change of page size or of the visible page frame)", p.page, p.src_px.0, p.src_px.1, p.out_px.0, p.out_px.1, crate::analysis::COMPARE_DPI)
                         } else {
-                            format!("p{}: {:.2}% of edge pixels have no counterpart within 1 px ({} dpi), limit 5%", p.page, p.mismatch * 100.0, crate::analysis::COMPARE_DPI)
+                            format!("p{}: {:.2}% of edge pixels have no counterpart within 1 px ({} dpi), limit 5%", p.page, p.mismatch * 100.0, if p.refined { crate::analysis::REFINE_DPI } else { crate::analysis::COMPARE_DPI })
                         };
                         if let Some(b) = p.unmatched_box_pt {
                             t.push_str(&format!("; unmatched edges lie within x {:.0}-{:.0} pt, y {:.0}-{:.0} pt", b[0], b[2], b[1], b[3]));
@@ -315,10 +320,10 @@ pub fn output_checks(c: &OutputCtx) -> Vec<CheckResult> {
 
     // geometry
     let mut g = if c.geometry.is_empty() {
-        CheckResult::new("out.geometry", if o.geometry.enabled { "Page boxes match the intended geometry" } else { "Page boxes preserved (Media/Crop/Trim/Bleed/Art)" }, S::Pass, if o.geometry.enabled { "all boxes match the source or the owner-specified geometry in the visual frame (origin-normalised, rotation applied)" } else { "all boxes match the source in the visual frame (origin-normalised, rotation applied)" })
+        CheckResult::new("out.geometry", if o.geometry.enabled { "Page boxes match the intended geometry" } else { "Page boxes preserved (Media/Crop/Trim/Bleed/Art)" }, S::Pass, if o.geometry.enabled { "every output box equals its authorised target (the source box, or the geometry you specified) in the visual frame (origin-normalised, rotation applied)" } else { "every output box equals its authorised target, the source box (or the reconstruction you enabled), in the visual frame (origin-normalised, rotation applied)" })
             .measured(format!("{} pages compared, tolerance {} pt", src.page_count, geometry::TOLERANCE_PT))
     } else {
-        CheckResult::new("out.geometry", "Page boxes preserved (Media/Crop/Trim/Bleed/Art)", S::Fail, "output boxes differ from source")
+        CheckResult::new("out.geometry", "Page boxes preserved (Media/Crop/Trim/Bleed/Art)", S::Fail, "output boxes differ from their authorised targets")
             .measured(format!("{} differences", c.geometry.len()))
             .evidence(c.geometry.iter().take(30).map(|d| d.describe()).collect())
     };
@@ -583,15 +588,14 @@ pub fn output_checks(c: &OutputCtx) -> Vec<CheckResult> {
     // encryption
     v.push(CheckResult::new("out.encrypt", "Not encrypted", if out.encrypted { S::Fail } else { S::Pass }, "output must not be password protected").tool(tool));
 
-    // engine log
-    let warn_lines: Vec<&str> = c.run.stderr.lines().chain(c.run.stdout.lines()).filter(|l| {
-        let l = l.to_ascii_lowercase();
-        l.contains("warning") || l.contains("error") || l.contains("not found") || l.contains("can't")
-    }).collect();
+    // engine log: the same classifier as the report's message list, so the counts here and the entries listed there agree
+    let msgs = engine_messages(&format!("{}\n{}", c.run.stdout, c.run.stderr));
+    let (n_warn, n_err) = (msgs.iter().filter(|m| m.level == "warning").map(|m| m.count).sum::<u32>(), msgs.iter().filter(|m| m.level == "error").map(|m| m.count).sum::<u32>());
+    let (d_warn, d_err) = (msgs.iter().filter(|m| m.level == "warning").count(), msgs.iter().filter(|m| m.level == "error").count());
     v.push(
-        CheckResult::new("out.engine", "Engine messages", if warn_lines.is_empty() { S::Pass } else { S::Warning }, "warnings and errors printed by Ghostscript")
-            .measured(format!("exit {:?}, {} warning/error lines", c.run.exit_code, warn_lines.len()))
-            .evidence(warn_lines.iter().take(15).map(|s| s.to_string()).collect())
+        CheckResult::new("out.engine", "Engine messages", if msgs.is_empty() { S::Pass } else { S::Warning }, "warnings and errors printed by Ghostscript, identical lines grouped with a count")
+            .measured(format!("exit {:?}: {} warning line(s) in {} distinct message(s); {} error line(s) in {} distinct message(s)", c.run.exit_code, n_warn, d_warn, n_err, d_err))
+            .evidence(msgs.iter().map(|m| format!("[{}] {}{}", m.level, m.text, if m.count > 1 { format!(" (x{})", m.count) } else { String::new() })).collect())
             .optional()
             .tool("Ghostscript log"),
     );
@@ -865,6 +869,8 @@ fn black_text_check(o: &ConversionOptions, out: &PdfInspection) -> CheckResult {
     }
     let (st, why) = if bad_rich + bad_rgb > 0 {
         (S::Fail, "small black text is not K-only")
+    } else if unk == 0 && !unscanned && ok == 0 {
+        (S::NotApplicable, "not applicable: no text drawn with text operators at or below the limit was found, so there was nothing to classify (text that was converted to outlines or images cannot be seen by this check)")
     } else if unk > 0 || unscanned {
         (S::CannotVerify, "some small text uses colour spaces or content that cannot be classified (ICC/separation/pattern/unparsed)")
     } else {
@@ -872,7 +878,7 @@ fn black_text_check(o: &ConversionOptions, out: &PdfInspection) -> CheckResult {
     };
     ev.push("Limit: text converted to outlines/images or drawn in patterns cannot be classified.".into());
     CheckResult::new("out.blacktext", format!("Small black text is K-only (<= {} pt)", o.small_text_pt).as_str(), st, why)
-        .measured(format!("K-only {} runs, rich {}, RGB {}, unclassified {}", ok, bad_rich, bad_rgb, unk))
+        .measured(if ok + bad_rich + bad_rgb + unk == 0 { "0 small-text runs found".to_string() } else { format!("{} small-text runs: K-only {}, rich {}, RGB {}, unclassified {}", ok + bad_rich + bad_rgb + unk, ok, bad_rich, bad_rgb, unk) })
         .evidence(ev)
         .tool(tool)
 }
@@ -1164,5 +1170,23 @@ mod image_check_tests {
         assert_eq!(effective_ppi_check("out.ppi_range", "t", &imgs, &o, true, "output").status, S::Fail);
         // the source is never failed by the maximum: conversion can downsample it
         assert_eq!(effective_ppi_check("src.ppi", "t", &imgs, &o, false, "source").status, S::Warning);
+    }
+
+    #[test]
+    fn black_text_distinguishes_compliant_not_applicable_and_cannot_inspect() {
+        let o = ConversionOptions::default();
+        // no small text at all: not applicable, never a pass with "K-only 0 runs"
+        let none = insp(vec![], false);
+        let r = black_text_check(&o, &none);
+        assert_eq!(r.status, S::NotApplicable, "{r:?}");
+        assert!(r.measured.as_deref().unwrap().contains("0 small-text runs"));
+        // compliant text
+        let mut ok = insp(vec![], false);
+        ok.pages[0].text_buckets.push(crate::inspect::TextBucket { class: CLASS_K_ONLY.into(), size: 8.0, count: 12 });
+        assert_eq!(black_text_check(&o, &ok).status, S::Pass);
+        // content that could not be scanned: cannot inspect
+        let mut un = insp(vec![], false);
+        un.pages[0].unscanned.push("form nesting deeper than 8".into());
+        assert_eq!(black_text_check(&o, &un).status, S::CannotVerify);
     }
 }

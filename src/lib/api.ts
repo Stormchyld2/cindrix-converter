@@ -88,3 +88,6 @@ export async function saveAs(name: string, ext: string): Promise<string | null> 
 
 export const profileDeviations = (options: T.Options, id: string) => invoke<T.Deviation[]>("profile_deviations", { options, id });
 export const applyPreset = (options: T.Options, id: string) => invoke<T.Options>("apply_preset", { options, id });
+
+export const exportPreflightReport = (report: unknown, format: "md" | "pdf" | "json", path: string) => invoke<void>("export_preflight_report", { report, format, path });
+export const preflightReportView = (report: unknown) => invoke<[string, string[]][]>("preflight_report_view", { report });

@@ -2,7 +2,7 @@
   import InkSummary from "./InkSummary.svelte";
   import { app, effectiveOptions, runItemPreflight, preflightStale, settingsKey, scheduleSave, openPreflight, toast, type QueueItem } from "../lib/state.svelte";
   import type { Remedy, RemedyCategory } from "../lib/types";
-  import { readinessText } from "../lib/format";
+  import { readinessText, plannedCategoryText } from "../lib/format";
   import ChecksList from "./ChecksList.svelte";
   let { item }: { item: QueueItem | undefined } = $props();
   let busy = $state(false);
@@ -12,12 +12,7 @@
   const live = $derived(item?.preflight);
   const stale = $derived(preflightStale(item));
   const settingsChanged = $derived(!!item?.report && item.reportKey !== undefined && item.reportKey !== settingsKey(item));
-  const catLabel: Record<RemedyCategory, string> = {
-    automatic: "Corrected automatically",
-    ownerSetting: "Correctable with your explicit setting",
-    sourceFix: "Needs a fix in the source document",
-    cannotVerify: "Cannot reliably verify or correct",
-  };
+  const catLabel = plannedCategoryText;
   // planned = what the CURRENT preflight + settings would do; fall back to what the last conversion planned
   const planned = $derived<Remedy[]>(live ? live.remedies : rep?.plannedCorrections ?? []);
   const plannedFrom = $derived(live ? (stale ? "current source check (stale: settings changed since)" : "current source check") : rep ? "last conversion" : "");
@@ -67,7 +62,7 @@
     <summary><b>3. Planned corrections</b> <span class="hint">{planned.length ? `${planned.length} item(s) · from ${plannedFrom}` : "none"}</span></summary>
     {#each planned as r}
       <div class="remedy">
-        <span class="chip {chip(r.category)}">{catLabel[r.category]}</span>
+        <span class="chip {chip(r.category)}">{catLabel[r.category] ?? r.category}</span>
         <div><b>{r.title}</b><div class="hint">{r.finding}</div><div class="why">{r.explanation}</div>
           {#if r.action}<button class="primary small" onclick={() => act(r)}>{r.action.label}</button>{/if}
           {#if r.previewable}<span class="hint"> · visible in the preview overlays</span>{/if}</div>
@@ -105,10 +100,13 @@
 </div>
 <style>
   .pfp details { border-bottom: 1px solid #1d2535; }
-  .pfp summary { cursor: pointer; padding: 7px 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .pfp summary { cursor: pointer; padding: 7px 10px; display: flex; gap: 6px 8px; align-items: baseline; flex-wrap: wrap; min-width: 0; }
+  .pfp summary .hint { min-width: 0; overflow-wrap: anywhere; }
   .pad { padding: 4px 10px 8px; margin: 0; }
   .note { margin: 4px 10px; padding: 6px 8px; border-radius: 5px; border: 1px solid var(--warn); color: #f1d58c; background: #3a311a; font-size: 12px; }
-  .remedy { display: grid; grid-template-columns: 170px 1fr; gap: 8px; padding: 6px 10px; border-top: 1px solid #1d2535; }
+  .remedy { display: grid; grid-template-columns: minmax(120px, 190px) minmax(0, 1fr); gap: 8px; padding: 6px 10px; border-top: 1px solid #1d2535; align-items: start; }
+  .remedy > .chip { white-space: normal; text-align: center; line-height: 1.25; padding: 3px 8px; border-radius: 8px; overflow-wrap: anywhere; }
+  .remedy > div { min-width: 0; overflow-wrap: anywhere; }
   .why { color: var(--dim); font-size: 12px; margin: 2px 0 4px; }
   .dim { opacity: .55; }
   button.small { padding: 2px 9px; font-size: 12px; }

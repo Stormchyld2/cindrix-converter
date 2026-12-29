@@ -178,10 +178,10 @@
 </div>
 <style>
   .lightbox { position: fixed; inset: 0; z-index: 60; background: #05070bf2; display: flex; flex-direction: column; outline: none; }
-  header { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); background: #0a0d13; }
+  header { flex: none; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); background: #0a0d13; }
   .sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 4px; }
-  .panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr; gap: 8px; padding: 8px; }
-  .panes.two { grid-template-columns: 1fr 1fr; }
+  .panes { flex: 1 1 0; min-height: 0; overflow: hidden; display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 8px; }
+  .panes.two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .pane-wrap { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .plabel { font-weight: 600; padding: 2px 4px 4px; color: var(--dim); }
   .pane { flex: 1; min-height: 0; overflow: auto; background: #090c12; border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
@@ -190,5 +190,5 @@
   .ov { position: absolute; pointer-events: none; border: 1px solid; }
   .ov.trim { border-color: #2fd0ff; } .ov.bleed { border-color: #ff5ac8; border-style: dashed; } .ov.safe { border-color: #3bd16f; border-style: dotted; }
   .cross { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border: 2px solid #ffd23b; border-radius: 50%; pointer-events: none; }
-  footer { padding: 4px 12px 8px; }
+  footer { flex: none; max-height: 20vh; overflow: auto; padding: 4px 12px 10px; overflow-wrap: anywhere; line-height: 1.35; }
 </style>

@@ -52,3 +52,11 @@ export function baseName(p: string): string {
 
 import type { Compression, ImageClass } from "./types";
 /** Mirror of Compression::for_preset in cindrix-core (kept in sync by a unit test). */
+
+/** Wording for planned corrections: nothing has been corrected yet when these are shown before or during a conversion. */
+export const plannedCategoryText: Record<string, string> = {
+  automatic: "Will be corrected automatically",
+  ownerSetting: "Can be corrected with your explicit setting",
+  sourceFix: "Needs a fix in the source document",
+  cannotVerify: "Cannot reliably verify or correct",
+};

@@ -552,7 +552,21 @@ pub fn run_job(engine: &GsEngine, spec: &JobSpec, cancel: &AtomicBool, emit: &mu
                         Ok(re) => {
                             let after = compute_diffs(&src, &re, &expected);
                             for d in &diffs {
-                                report.geometry_repairs.push(format!("{} (Ghostscript output differed from source) restored", d.describe()));
+                                let original = src.pages.get(d.page as usize - 1).and_then(|p| match d.name.as_str() {
+                                    "TrimBox" => p.trim,
+                                    "BleedBox" => p.bleed,
+                                    "ArtBox" => p.art,
+                                    "CropBox" => p.crop,
+                                    _ => None,
+                                });
+                                report.geometry_repairs.push(format!(
+                                    "p{} {}: original source {}; authorised target {}; raw engine output {}; written to the authorised target and re-inspected",
+                                    d.page,
+                                    d.name,
+                                    original.map(geometry::fmt_box).unwrap_or_else(|| "absent".into()),
+                                    d.expected.map(geometry::fmt_box).unwrap_or_else(|| "absent".into()),
+                                    d.actual.map(geometry::fmt_box).unwrap_or_else(|| "absent".into())
+                                ));
                             }
                             if std::fs::copy(&fixed, &tmp_out).is_ok() {
                                 out_insp = re;

@@ -10,8 +10,9 @@
     <div class="crow" title={c.evidence.join("\n")}>
       <span><span class="chip {c.status}">{statusText[c.status]}</span></span>
       <div>
-        <div class="t">{c.title}</div>
+        <div class="t">{c.title}{#if c.againstConfig} <span class="hint" title="This verdict compares the file with the settings you selected; changing the settings can change it.">· measured against your selected settings</span>{/if}</div>
         <div class="r">{c.reason}{#if !compact && c.measured} — measured: {c.measured}{/if}{#if !compact && c.expected} · expected: {c.expected}{/if}</div>
+        {#if c.evidence.length}<details class="ev" data-testid="evidence"><summary>{c.evidence.length} detail(s): pages, images and measurements</summary><ul>{#each c.evidence as e}<li>{e}</li>{/each}</ul></details>{/if}
       </div>
     </div>
   {:else}
