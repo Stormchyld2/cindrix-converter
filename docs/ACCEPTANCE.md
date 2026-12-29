@@ -161,3 +161,16 @@ Classes: **V** = implemented and verified (evidence named); **O** = implemented,
 5. Independent PDF/X validation (Acrobat Preflight or the printer's checker); decide whether veraPDF with its Java runtime may be bundled.
 6. Printer proof or upload review (DriveThruRPG, Mixam) and the licence decision on FOGRA51/52.
 7. First launch on a clean Windows 10/11 machine (WebView2, SmartScreen, antivirus).
+
+---
+
+# Final licensing decisions (owner, 2026-12-28 and 2026-12-29)
+
+| Item | Class | Evidence and honest limits |
+|---|---|---|
+| veraPDF bundled for PDF/A validation | **V** | veraPDF 1.30.4 (MPL-2.0 option, unmodified, CLI only) plus an unmodified Temurin 21 JRE in `validators/`; licence texts, jar notices, source locations and download SHA-256s ship in `licenses/validators/` and `BUILD-INFO.json`. Details and the dependency review (a good-faith engineering review of notice files, **not a legal opinion**): `VALIDATORS.md`. |
+| Runs from the extracted package without system Java | **V** | Run 52554978047: `verify-package` ran `verapdf.bat --version` with no Java on PATH; the core test `a05_verapdf_positive_and_negative` ran with `CINDRIX_VERAPDF` pointing into the extracted ZIP and no system Java visible: PDF/A-1b, 2b, 3b each PASS on three fixtures (9/9), cross-checked against direct veraPDF runs, plus the negatives (plain PDF, damaged identification). Native app `validator-bundled-available` PASS (origin bundled, Java bundled). |
+| Fail closed | **V** | `validator_fails_closed_when_it_cannot_execute` (an unstartable validator gives Cannot verify, never Verified); `version()` no longer invents a version when execution fails. Defect fixed on the way: `verapdf.bat` ignores `JAVA_HOME`, so the adapter now puts the bundled JRE first on the child's PATH. |
+| veraPDF is not a PDF/X validator | **V** | Flavours are PDF/A only; PDF/X stays **Unverified** and no wording claims otherwise. |
+| FOGRA51/FOGRA52 not bundled; manual import and system scan | **B (accepted licensing limitation, not an engine defect)** | `ICC-PROFILES.md` has import instructions. Matching is exact: a printer naming FOGRA51 or FOGRA52 warns for FOGRA39, FOGRA29 or any unidentified profile (`printcondition.ts`, unit tests). Real FOGRA51/52 files were not available here, so import of those two files was not exercised. |
+| Private-repository guard | Released by the owner 2026-12-29 | Removed from the workflow. The repository is public, so artifacts are downloadable by signed-in GitHub users. No release was created. |
