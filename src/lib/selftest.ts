@@ -3,7 +3,7 @@
 // It drives the real UI DOM (clicks real buttons, reads rendered text, image sizes and pixels) and writes a
 // JSON result. It is a scripted check, not a substitute for a human trying the app.
 import { api } from "./api";
-import { loadAll, app, addPaths, refreshIcc, refreshEngine, refreshRecipes, setColorMode, setStandard, scheduleSave, isBusy } from "./state.svelte";
+import { loadAll, app, addPaths, refreshIcc, refreshEngine, refreshRecipes, setPrinter, setColorMode, setStandard, scheduleSave, isBusy } from "./state.svelte";
 
 interface Spec {
   scenario?: string;
@@ -159,6 +159,40 @@ async function scMain(spec: Spec, rec: Rec) {
     await until(() => (q('[data-testid="convert-checks"]')?.textContent ?? "").includes("Pass"), 120000, "preflight checks").catch((e) => rec("preflight-wait", false, String(e)));
     rec("preflight-ui", (q('[data-testid="convert-checks"]')?.textContent ?? "").length > 20, (q('[data-testid="convert-checks"]')?.textContent ?? "").slice(0, 300));
   }
+  // CV-AT-011: at fit-page zoom the preview bitmap is shown 1:1 in device pixels (no browser resampling)
+  {
+    app.screen = "convert";
+    await sleep(500);
+    await until(() => { const i = q<HTMLImageElement>(".preview img"); return !!i && i.complete && i.naturalWidth > 0; }, 30000, "fit preview").catch(() => {});
+    const i = q<HTMLImageElement>(".preview img");
+    if (i) {
+      const dpr = window.devicePixelRatio || 1;
+      const shown = i.getBoundingClientRect().width * dpr;
+      rec("preview-fit-1to1", Math.abs(shown - i.naturalWidth) <= 2, `shown ${shown.toFixed(1)} device px, bitmap ${i.naturalWidth} px, dpr ${dpr}`);
+    }
+  }
+  // CV-AT-012/013: profile limits, modified indication and restore, incompatible selections
+  {
+    await setPrinter("kdp-interior");
+    await sleep(900);
+    const lim = q('[data-testid="ppi-limits"]');
+    rec("ppi-limits-panel", !!lim, lim ? "present" : "missing");
+    const o = app.settings!.options;
+    rec("profile-sets-resolution", o.minEffectivePpiWarn === 300 && o.maxEffectivePpiWarn === 600 && !o.maxEffectivePpiEnforced, `min ${o.minEffectivePpiWarn} max ${o.maxEffectivePpiWarn} enforced ${o.maxEffectivePpiEnforced}`);
+    o.minEffectivePpiWarn = 200;
+    await sleep(1200);
+    rec("profile-modified-shown", !!q('[data-testid="profile-modified"]'), (q('[data-testid="profile-modified"]')?.textContent ?? "").slice(0, 160));
+    q<HTMLButtonElement>('[data-testid="restore-profile"]')?.click();
+    await sleep(1200);
+    rec("profile-restore", app.settings!.options.minEffectivePpiWarn === 300 && !q('[data-testid="profile-modified"]'), `min ${app.settings!.options.minEffectivePpiWarn}`);
+    await setPrinter("generic-x4");
+    await setStandard("pdfA2b");
+    await sleep(1200);
+    rec("incompatible-profile-detected-before-convert", app.conflicts.some((c) => /does not accept/i.test(c.message)) && !!q('[data-testid="convert"]') && q<HTMLButtonElement>('[data-testid="convert"]')!.disabled, app.conflicts.map((c) => c.message).join(" | ").slice(0, 200));
+    await setPrinter("generic-pdf");
+    await sleep(900);
+    rec("generic-pdf-accepts-pdfa", !app.conflicts.some((c) => /does not accept/i.test(c.message)), app.conflicts.map((c) => c.message).join(" | ").slice(0, 200));
+  }
   for (const id of ["convert", "preflight", "profiles", "recipes", "icc", "settings", "history"] as const) {
     app.screen = id;
     await sleep(400);
@@ -184,6 +218,8 @@ async function scMain(spec: Spec, rec: Rec) {
   }
   app.screen = "settings";
   await sleep(300);
+  const stx = document.querySelector(".main")?.textContent ?? "";
+  rec("settings-validator-text-current", !/why veraPDF is not bundled/i.test(stx) && /bundles veraPDF/i.test(stx), "obsolete 'not bundled' text removed");
   rec("settings-engine-card", (q('[data-testid="engine-card"]')?.textContent ?? "").includes("Ghostscript"), (q('[data-testid="engine-card"]')?.textContent ?? "").slice(0, 200));
   app.screen = "convert";
   await sleep(500);
