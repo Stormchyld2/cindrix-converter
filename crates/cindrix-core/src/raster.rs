@@ -103,6 +103,10 @@ pub fn read_next<R: BufRead>(r: &mut R) -> Result<Option<Raster>> {
 }
 
 fn base_args(device: &str, dpi: u32, pdf: &Path) -> Vec<OsString> {
+    base_args_aa(device, dpi, pdf, 1)
+}
+
+fn base_args_aa(device: &str, dpi: u32, pdf: &Path, alpha: u32) -> Vec<OsString> {
     let mut a: Vec<OsString> = vec![
         "-q".into(),
         "-dBATCH".into(),
@@ -111,8 +115,8 @@ fn base_args(device: &str, dpi: u32, pdf: &Path) -> Vec<OsString> {
         format!("-sDEVICE={}", device).into(),
         format!("-r{}", dpi).into(),
         "-dUseMediaBox".into(),
-        "-dTextAlphaBits=1".into(),
-        "-dGraphicsAlphaBits=1".into(),
+        format!("-dTextAlphaBits={alpha}").into(),
+        format!("-dGraphicsAlphaBits={alpha}").into(),
         "-sOutputFile=-".into(),
     ];
     a.push("-f".into());
@@ -129,7 +133,39 @@ pub fn render_stream(
     cancel: &AtomicBool,
     on_page: &mut dyn FnMut(usize, Raster) -> Result<()>,
 ) -> Result<()> {
-    let args = base_args(device, dpi, pdf);
+    render_stream_aa(engine, pdf, device, dpi, 1, cancel, on_page)
+}
+
+/// Like `render_stream` with Ghostscript anti-aliasing (`alpha` = 1 none, 4 = 4x4 sub-samples). Anti-aliased renders of vector
+/// text and of the same text rasterised by transparency flattening look alike; aliased (alpha 1) renders do not.
+pub fn render_stream_aa(
+    engine: &GsEngine,
+    pdf: &Path,
+    device: &str,
+    dpi: u32,
+    alpha: u32,
+    cancel: &AtomicBool,
+    on_page: &mut dyn FnMut(usize, Raster) -> Result<()>,
+) -> Result<()> {
+    render_pages_aa(engine, pdf, device, dpi, alpha, None, cancel, on_page)
+}
+
+/// Render only `pages` (1-based, ascending) when given; `on_page` receives the 1-based position within that list.
+#[allow(clippy::too_many_arguments)]
+pub fn render_pages_aa(
+    engine: &GsEngine,
+    pdf: &Path,
+    device: &str,
+    dpi: u32,
+    alpha: u32,
+    pages: Option<&[usize]>,
+    cancel: &AtomicBool,
+    on_page: &mut dyn FnMut(usize, Raster) -> Result<()>,
+) -> Result<()> {
+    let mut args = base_args_aa(device, dpi, pdf, alpha);
+    if let Some(p) = pages {
+        args.insert(1, format!("-sPageList={}", p.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",")).into());
+    }
     let mut idx = 0usize;
     let mut stream_err: Option<String> = None;
     let outcome = gs::run_binary_stream(engine, &args, cancel, &mut |src: &mut dyn Read| {

@@ -19,7 +19,16 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 pub const INK_DPI: u32 = 100;
-pub const COMPARE_DPI: u32 = 40;
+/// Resolution of the source/output alignment comparison (first pass, no anti-aliasing; suspicious pages are refined with
+/// anti-aliasing). History: 40 dpi with no anti-aliasing
+/// (CV-AT-020) compared aliased vector text against smoothly rasterised flattened text and reported 4-32% unmatched edges for
+/// content that had not moved, while a genuine 3.6 pt shift of a text page stayed below 5%.
+pub const COMPARE_DPI: u32 = 72;
+pub const COMPARE_ALPHA: u32 = 1;
+/// Pages whose first-pass mismatch exceeds this are re-rendered with 4x4 anti-aliasing before any verdict (vector text rendered
+/// aliased differs from the same text rasterised by flattening).
+pub const REFINE_ABOVE: f64 = 0.02;
+pub const REFINE_ALPHA: u32 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -189,6 +198,45 @@ pub struct PageCompare {
     /// tolerant of uniform colour shifts).
     pub mismatch: f64,
     pub mean_abs_diff: f64,
+    /// Bounding box (points, PDF user space from the page origin, y up) of the edge pixels that have no counterpart.
+    #[serde(default)]
+    pub unmatched_box_pt: Option<[f64; 4]>,
+    /// Best whole-pixel shift of the output relative to the source (points; +x right, +y down) found by search, and the mismatch it leaves.
+    #[serde(default)]
+    pub best_shift_pt: Option<(f64, f64)>,
+    #[serde(default)]
+    pub mismatch_after_shift: Option<f64>,
+    /// Uniform displacement of the whole output page relative to the source, estimated by correlating blurred darkness maps:
+    /// (dx, dy) in points (+x right, +y down), correlation at that shift and at zero shift. `None` for pages without enough content.
+    #[serde(default)]
+    pub shift_estimate: Option<ShiftEstimate>,
+    /// True when the page was re-rendered with anti-aliasing because the first pass was inconclusive; `mismatch` is then the refined value.
+    #[serde(default)]
+    pub refined: bool,
+    #[serde(default)]
+    pub mismatch_first_pass: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShiftEstimate {
+    pub dx_pt: f64,
+    pub dy_pt: f64,
+    pub corr_at_shift: f64,
+    pub corr_at_zero: f64,
+}
+
+/// A uniform displacement of at least this many points (2 px at the comparison resolution) that the correlation supports is a
+/// content-alignment failure even when the edge-match metric stays under its limit (dense text hides small shifts from it).
+pub const DISPLACEMENT_FAIL_PT: f64 = 2.0;
+/// Minimum correlation gain of the best shift over zero shift for the displacement to be trusted.
+pub const DISPLACEMENT_MIN_GAIN: f64 = 0.05;
+
+impl PageCompare {
+    /// True when the page is uniformly displaced by a trustworthy, significant amount.
+    pub fn displaced(&self) -> bool {
+        self.shift_estimate.as_ref().is_some_and(|s| s.dx_pt.abs().max(s.dy_pt.abs()) >= DISPLACEMENT_FAIL_PT - 1e-9 && s.corr_at_shift - s.corr_at_zero >= DISPLACEMENT_MIN_GAIN && s.corr_at_shift > 0.5)
+    }
 }
 
 /// Compare luminance renders of source and output. Colour conversion shifts
@@ -202,17 +250,15 @@ pub fn compare_visual(
     progress: &mut dyn FnMut(usize),
 ) -> Result<Vec<PageCompare>> {
     let mut src_pages: Vec<Raster> = Vec::new();
-    // Rendering the source page-by-page and comparing streaming would need two
-    // concurrent pipes; the rasters at 40 dpi are small, so hold them in memory.
-    raster::render_stream(engine, src, "pgmraw", COMPARE_DPI, cancel, &mut |_, r| {
+    raster::render_stream_aa(engine, src, "pgmraw", COMPARE_DPI, COMPARE_ALPHA, cancel, &mut |_, r| {
         src_pages.push(r);
         Ok(())
     })?;
     let mut res = Vec::new();
-    raster::render_stream(engine, out, "pgmraw", COMPARE_DPI, cancel, &mut |i, r| {
+    raster::render_stream_aa(engine, out, "pgmraw", COMPARE_DPI, COMPARE_ALPHA, cancel, &mut |i, r| {
         progress(i);
         let Some(s) = src_pages.get(i - 1) else {
-            res.push(PageCompare { page: i, same_size: false, src_px: (0, 0), out_px: (r.width, r.height), mismatch: 1.0, mean_abs_diff: 255.0 });
+            res.push(PageCompare { page: i, same_size: false, src_px: (0, 0), out_px: (r.width, r.height), mismatch: 1.0, mean_abs_diff: 255.0, unmatched_box_pt: None, best_shift_pt: None, mismatch_after_shift: None, shift_estimate: None, refined: false, mismatch_first_pass: None });
             return Ok(());
         };
         let same = s.width == r.width && s.height == r.height;
@@ -221,13 +267,21 @@ pub fn compare_visual(
             let dw = s.width.abs_diff(r.width);
             let dh = s.height.abs_diff(r.height);
             if dw > 1 || dh > 1 {
-                res.push(PageCompare { page: i, same_size: false, src_px: (s.width, s.height), out_px: (r.width, r.height), mismatch: 1.0, mean_abs_diff: 255.0 });
+                res.push(PageCompare { page: i, same_size: false, src_px: (s.width, s.height), out_px: (r.width, r.height), mismatch: 1.0, mean_abs_diff: 255.0, unmatched_box_pt: None, best_shift_pt: None, mismatch_after_shift: None, shift_estimate: None, refined: false, mismatch_first_pass: None });
                 return Ok(());
             }
         }
         let w = s.width.min(r.width);
         let h = s.height.min(r.height);
         let (mism, edges) = edge_mismatch(s, &r, w, h);
+        let shift_estimate = estimate_shift(s, &r, w, h);
+        let (mut ubox, mut bshift, mut after) = (None, None, None);
+        if mism > DIAG_MIN_MISMATCH {
+            let d = diagnose(s, &r, w, h);
+            ubox = d.0;
+            bshift = d.1;
+            after = d.2;
+        }
         let mut absd = 0u64;
         for y in 0..h {
             for x in 0..w {
@@ -243,11 +297,55 @@ pub fn compare_visual(
             out_px: (r.width, r.height),
             mismatch: mism,
             mean_abs_diff: absd as f64 / n,
+            unmatched_box_pt: ubox,
+            best_shift_pt: bshift,
+            mismatch_after_shift: after,
+            shift_estimate,
+            refined: false,
+            mismatch_first_pass: None,
         });
         Ok(())
     })?;
     if res.len() != src_pages.len() {
         return Err(format!("visual comparison: source rendered {} pages, output {}", src_pages.len(), res.len()));
+    }
+    // second pass: anti-aliased re-render of the suspicious pages only
+    let suspicious: Vec<usize> = res.iter().filter(|p| p.same_size && p.mismatch > REFINE_ABOVE).map(|p| p.page).collect();
+    if !suspicious.is_empty() {
+        drop(src_pages);
+        let mut refined_src: Vec<Raster> = Vec::new();
+        raster::render_pages_aa(engine, src, "pgmraw", COMPARE_DPI, REFINE_ALPHA, Some(&suspicious), cancel, &mut |_, r| {
+            refined_src.push(r);
+            Ok(())
+        })?;
+        raster::render_pages_aa(engine, out, "pgmraw", COMPARE_DPI, REFINE_ALPHA, Some(&suspicious), cancel, &mut |i, r| {
+            let Some(s) = refined_src.get(i - 1) else { return Ok(()) };
+            let page = suspicious[i - 1];
+            let (w, h) = (s.width.min(r.width), s.height.min(r.height));
+            if s.width.abs_diff(r.width) > 1 || s.height.abs_diff(r.height) > 1 {
+                return Ok(());
+            }
+            let (mism, _) = edge_mismatch(s, &r, w, h);
+            let mut absd = 0u64;
+            for y in 0..h {
+                for x in 0..w {
+                    absd += s.data[y * s.width + x].abs_diff(r.data[y * r.width + x]) as u64;
+                }
+            }
+            let shift = estimate_shift(s, &r, w, h);
+            let d = diagnose(s, &r, w, h);
+            if let Some(pc) = res.iter_mut().find(|p| p.page == page) {
+                pc.mismatch_first_pass = Some(pc.mismatch);
+                pc.mismatch = mism;
+                pc.mean_abs_diff = absd as f64 / (w * h) as f64;
+                pc.unmatched_box_pt = if mism > DIAG_MIN_MISMATCH { d.0 } else { None };
+                pc.best_shift_pt = if mism > DIAG_MIN_MISMATCH { d.1 } else { None };
+                pc.mismatch_after_shift = if mism > DIAG_MIN_MISMATCH { d.2 } else { None };
+                pc.shift_estimate = shift;
+                pc.refined = true;
+            }
+            Ok(())
+        })?;
     }
     Ok(res)
 }
@@ -278,6 +376,164 @@ fn near(e: &[bool], w: usize, h: usize, x: usize, y: usize) -> bool {
         }
     }
     false
+}
+
+const DIAG_MIN_MISMATCH: f64 = 0.02;
+const CORR_SEARCH_PX: i32 = 6;
+
+fn blurred_darkness(r: &Raster, w: usize, h: usize) -> Vec<f32> {
+    let mut d = vec![0f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            d[y * w + x] = 255.0 - r.data[y * r.width + x] as f32;
+        }
+    }
+    // 3x3 box blur (separable)
+    let mut t = d.clone();
+    for y in 0..h {
+        for x in 0..w {
+            let l = if x > 0 { d[y * w + x - 1] } else { d[y * w + x] };
+            let rr = if x + 1 < w { d[y * w + x + 1] } else { d[y * w + x] };
+            t[y * w + x] = (l + d[y * w + x] + rr) / 3.0;
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let u = if y > 0 { t[(y - 1) * w + x] } else { t[y * w + x] };
+            let dn = if y + 1 < h { t[(y + 1) * w + x] } else { t[y * w + x] };
+            d[y * w + x] = (u + t[y * w + x] + dn) / 3.0;
+        }
+    }
+    d
+}
+
+/// Zero-mean normalised correlation of `a` with `b` moved by (dx, dy) pixels, over the area both cover (margin excluded).
+fn corr_at(a: &[f32], b: &[f32], w: usize, h: usize, dx: i32, dy: i32, step: usize) -> f64 {
+    let m = CORR_SEARCH_PX as usize;
+    if w <= 2 * m + 4 || h <= 2 * m + 4 {
+        return 0.0;
+    }
+    let (mut sa, mut sb, mut saa, mut sbb, mut sab, mut n) = (0f64, 0f64, 0f64, 0f64, 0f64, 0f64);
+    for y in (m..h - m).step_by(step) {
+        let by = (y as i32 - dy) as usize;
+        for x in (m..w - m).step_by(step) {
+            let bx = (x as i32 - dx) as usize;
+            let (va, vb) = (a[y * w + x] as f64, b[by * w + bx] as f64);
+            sa += va;
+            sb += vb;
+            saa += va * va;
+            sbb += vb * vb;
+            sab += va * vb;
+            n += 1.0;
+        }
+    }
+    let (ca, cb) = (saa - sa * sa / n, sbb - sb * sb / n);
+    if ca < 1e-6 || cb < 1e-6 {
+        return 0.0;
+    }
+    (sab - sa * sb / n) / (ca * cb).sqrt()
+}
+
+/// Estimate a uniform page displacement (output relative to source) by correlating blurred darkness maps (x search, then y,
+/// then a local refinement). Insensitive to anti-aliasing and tone changes, sensitive to position.
+pub fn estimate_shift(a: &Raster, b: &Raster, w: usize, h: usize) -> Option<ShiftEstimate> {
+    let (da, db) = (blurred_darkness(a, w, h), blurred_darkness(b, w, h));
+    let c0 = corr_at(&da, &db, w, h, 0, 0, 1);
+    let c0c = corr_at(&da, &db, w, h, 0, 0, 3);
+    let k = CORR_SEARCH_PX;
+    // coarse search on every 3rd pixel (x, then y), then an exact refinement around the winner
+    let mut best = (0, 0, c0c);
+    for dx in -k..=k {
+        let c = corr_at(&da, &db, w, h, dx, 0, 3);
+        if c > best.2 {
+            best = (dx, 0, c);
+        }
+    }
+    for dy in -k..=k {
+        let c = corr_at(&da, &db, w, h, best.0, dy, 3);
+        if c > best.2 {
+            best = (best.0, dy, c);
+        }
+    }
+    let coarse = (best.0, best.1);
+    best = (0, 0, c0);
+    for dx in coarse.0 - 1..=coarse.0 + 1 {
+        for dy in coarse.1 - 1..=coarse.1 + 1 {
+            if dx.abs() <= k && dy.abs() <= k {
+                let c = corr_at(&da, &db, w, h, dx, dy, 1);
+                if c > best.2 {
+                    best = (dx, dy, c);
+                }
+            }
+        }
+    }
+    if c0 == 0.0 && best.2 == 0.0 {
+        return None;
+    }
+    let pt = 72.0 / COMPARE_DPI as f64;
+    // `b` moved by (dx, dy) matches `a`: the output content sits at (-dx, -dy) relative to the source
+    Some(ShiftEstimate { dx_pt: -(best.0 as f64) * pt, dy_pt: -(best.1 as f64) * pt, corr_at_shift: best.2, corr_at_zero: c0 })
+}
+const SHIFT_SEARCH_PX: i32 = 4;
+
+/// For a page that does not match well: where are the unmatched edges, and does a simple shift of the output explain them?
+/// Returns (unmatched bounding box in points, best shift in points, mismatch left after that shift).
+#[allow(clippy::type_complexity)]
+fn diagnose(a: &Raster, b: &Raster, w: usize, h: usize) -> (Option<[f64; 4]>, Option<(f64, f64)>, Option<f64>) {
+    let pt = 72.0 / COMPARE_DPI as f64;
+    let ea = edge_map(a, w, h);
+    let eb = edge_map(b, w, h);
+    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (pa, pb) = (ea[y * w + x], eb[y * w + x]);
+            if (pa && !near(&eb, w, h, x, y)) || (pb && !near(&ea, w, h, x, y)) {
+                x0 = x0.min(x);
+                x1 = x1.max(x);
+                y0 = y0.min(y);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    let ubox = if x0 == usize::MAX { None } else { Some([x0 as f64 * pt, (h - 1 - y1) as f64 * pt, (x1 + 1) as f64 * pt, (h - y0) as f64 * pt]) };
+    let mut best = (0i32, 0i32, f64::MAX);
+    for dy in -SHIFT_SEARCH_PX..=SHIFT_SEARCH_PX {
+        for dx in -SHIFT_SEARCH_PX..=SHIFT_SEARCH_PX {
+            let m = shifted_mismatch(&ea, &eb, w, h, dx, dy);
+            if m < best.2 {
+                best = (dx, dy, m);
+            }
+        }
+    }
+    (ubox, Some((best.0 as f64 * pt, best.1 as f64 * pt)), Some(best.2))
+}
+
+/// Unmatched fraction when `eb` is moved by (dx, dy) pixels (edges falling outside are dropped).
+fn shifted_mismatch(ea: &[bool], eb: &[bool], w: usize, h: usize, dx: i32, dy: i32) -> f64 {
+    let mut sb = vec![false; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            if eb[y * w + x] {
+                let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                    sb[ny as usize * w + nx as usize] = true;
+                }
+            }
+        }
+    }
+    let (mut union, mut bad) = (0usize, 0usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (pa, pb) = (ea[y * w + x], sb[y * w + x]);
+            if pa || pb {
+                union += 1;
+                if (pa && !near(&sb, w, h, x, y)) || (pb && !near(ea, w, h, x, y)) {
+                    bad += 1;
+                }
+            }
+        }
+    }
+    if union == 0 { 0.0 } else { bad as f64 / union as f64 }
 }
 
 /// Returns (unmatched edge fraction, edge pixel count in the union).

@@ -252,6 +252,51 @@ pub fn font_outcomes(src: &PdfInspection, out: &PdfInspection, subs: &[(String, 
 
 const STD14_PREFIX: &[&str] = &["Helvetica", "Times", "Courier", "Symbol", "ZapfDingbats"];
 
+/// Content-alignment check from the render comparison (pub so tests can exercise the wording).
+pub fn visual_check(src: &PdfInspection, out: &PdfInspection, compare: Option<&[PageCompare]>) -> CheckResult {
+    match compare {
+        None => CheckResult::new("out.visual", "Content alignment (render comparison)", S::CannotVerify, "render comparison was not run").tool("Ghostscript pgmraw render"),
+        Some(cmp) => {
+            let worst = cmp.iter().map(|p| p.mismatch).fold(0.0f64, f64::max);
+            let bad: Vec<&PageCompare> = cmp.iter().filter(|p| !p.same_size || p.mismatch > 0.05 || p.displaced()).collect();
+            let r = if bad.is_empty() {
+                CheckResult::new("out.visual", "Content alignment (render comparison)", S::Pass, format!("source and output renders agree at {} dpi with anti-aliasing (unmatched edge fraction <= 5%; a 2 px / 2 pt shift of text pages measured 9-10%)", crate::analysis::COMPARE_DPI))
+            } else {
+                let flattened = |pg: usize| src.pages.get(pg - 1).is_some_and(|p| p.uses_transparency()) && out.pages.get(pg - 1).is_some_and(|p| !p.uses_transparency());
+                let ev: Vec<String> = bad
+                    .iter()
+                    .take(20)
+                    .map(|p| {
+                        let mut t = if p.same_size && p.mismatch <= 0.05 {
+                            format!("p{}: edge match is {:.2}% unmatched (within the 5% limit)", p.page, p.mismatch * 100.0)
+                        } else if !p.same_size {
+                            format!("p{}: rendered size differs: source {}x{} px, output {}x{} px at {} dpi (a change of page size or of the visible page frame)", p.page, p.src_px.0, p.src_px.1, p.out_px.0, p.out_px.1, crate::analysis::COMPARE_DPI)
+                        } else {
+                            format!("p{}: {:.2}% of edge pixels have no counterpart within 1 px ({} dpi), limit 5%", p.page, p.mismatch * 100.0, crate::analysis::COMPARE_DPI)
+                        };
+                        if let Some(b) = p.unmatched_box_pt {
+                            t.push_str(&format!("; unmatched edges lie within x {:.0}-{:.0} pt, y {:.0}-{:.0} pt", b[0], b[2], b[1], b[3]));
+                        }
+                        if let Some(se) = &p.shift_estimate {
+                            if p.displaced() {
+                                t.push_str(&format!("; the whole page content is displaced by {:+.1} pt horizontally and {:+.1} pt vertically (+x right, +y down; correlation {:.2} at that shift against {:.2} unshifted; failure from {:.0} pt)", se.dx_pt, se.dy_pt, se.corr_at_shift, se.corr_at_zero, crate::analysis::DISPLACEMENT_FAIL_PT));
+                            } else if p.mismatch > 0.05 {
+                                t.push_str(&format!("; no uniform displacement explains it (best shift {:+.1}/{:+.1} pt): content is clipped, missing, rescaled or redrawn", se.dx_pt, se.dy_pt));
+                            }
+                        }
+                        if flattened(p.page) {
+                            t.push_str("; this page contained transparency that was flattened, so it was re-drawn as raster");
+                        }
+                        t
+                    })
+                    .collect();
+                CheckResult::new("out.visual", "Content alignment (render comparison)", S::Fail, "rendered pages differ in size or content position").evidence(ev)
+            };
+            r.measured(format!("worst unmatched-edge fraction {:.3}%", worst * 100.0)).expected("<= 5.000% unmatched edges per page").tool("Ghostscript pgmraw render")
+        }
+    }
+}
+
 pub fn output_checks(c: &OutputCtx) -> Vec<CheckResult> {
     let (o, src, out) = (c.opts, c.src, c.out);
     let mut v = Vec::new();
@@ -283,20 +328,7 @@ pub fn output_checks(c: &OutputCtx) -> Vec<CheckResult> {
     v.push(g);
 
     // visual alignment
-    v.push(match c.compare {
-        None => CheckResult::new("out.visual", "Content alignment (render comparison)", S::CannotVerify, "render comparison was not run").tool("Ghostscript pgmraw render"),
-        Some(cmp) => {
-            let worst = cmp.iter().map(|p| p.mismatch).fold(0.0f64, f64::max);
-            let bad: Vec<&PageCompare> = cmp.iter().filter(|p| !p.same_size || p.mismatch > 0.05).collect();
-            let r = if bad.is_empty() {
-                CheckResult::new("out.visual", "Content alignment (render comparison)", S::Pass, format!("source and output renders agree at {} dpi (unmatched edge fraction <= 5%)", crate::analysis::COMPARE_DPI))
-            } else {
-                CheckResult::new("out.visual", "Content alignment (render comparison)", S::Fail, "rendered pages differ in size or content position")
-                    .evidence(bad.iter().take(20).map(|p| format!("p{}: mismatch {:.2}% size {:?} -> {:?}", p.page, p.mismatch * 100.0, p.src_px, p.out_px)).collect())
-            };
-            r.measured(format!("worst unmatched-edge fraction {:.3}%", worst * 100.0)).expected("<= 5.000% unmatched edges per page").tool("Ghostscript pgmraw render")
-        }
-    });
+    v.push(visual_check(c.src, c.out, c.compare));
 
     // standard identification (label only)
     if let Some(label) = std.gts_pdfx_version() {
@@ -616,34 +648,98 @@ fn image_check(o: &ConversionOptions, src: &PdfInspection, out: &PdfInspection) 
         let (nm, cls) = class_of(i);
         if let Some(p) = i.ppi_x {
             if cls.downsample && p > cls.resolution as f64 * cls.threshold as f64 + 1.0 {
+                // Rasters generated by transparency flattening are produced at the separately configured flatten resolution
+                let flat = o.flatten_dpi as f64;
+                let flattened_page = src.pages.iter().any(|q| q.index == i.page && q.uses_transparency()) && !out.pages.iter().any(|q| q.index == i.page && q.uses_transparency());
+                if flattened_page && (p - flat).abs() <= flat * 0.02 + 1.0 {
+                    ev.push(format!(
+                        "p{} {} {:.0} ppi exceeds the {} downsampling limit ({} ppi target x {} threshold) but is a raster generated by transparency flattening at the configured flatten resolution of {:.0} ppi (a separate setting)",
+                        i.page, i.name, p, nm, cls.resolution, cls.threshold, flat
+                    ));
+                    continue;
+                }
                 fail = true;
-                ev.push(format!("p{} {} {} ppi exceeds {} target {} x threshold {}", i.page, i.name, p.round(), nm, cls.resolution, cls.threshold));
+                ev.push(format!("p{} {} {:.0} ppi exceeds {} limit ({} ppi target x {} threshold) [expected at most {:.0} ppi]", i.page, i.name, p, nm, cls.resolution, cls.threshold, cls.resolution as f64 * cls.threshold as f64));
             }
         }
     }
-    // upsampling: match by page and order among images of the same page
+    // Upsampling. Images are paired by their placed rectangle (an output image drawn where a source image was drawn), not by
+    // order. When the page's transparency was flattened, the output raster is generated by the flattener at the flatten
+    // resolution; that is not a resampling of the original image and is reported separately, never as upsampling.
     let mut up = 0;
+    let mut generated = 0;
+    let flat_dpi = o.flatten_dpi as f64;
     for pg in 1..=src.page_count {
-        let a: Vec<&ImageInfo> = src.images.iter().filter(|i| i.page == pg).collect();
-        let b: Vec<&ImageInfo> = out.images.iter().filter(|i| i.page == pg).collect();
-        if a.len() == b.len() {
-            for (x, y) in a.iter().zip(b.iter()) {
-                if let (Some(px), Some(py)) = (x.ppi_x, y.ppi_x) {
-                    if py > px * 1.02 + 1.0 {
-                        up += 1;
-                        ev.push(format!("p{} {}: {:.0} -> {:.0} ppi (upsampled)", pg, x.name, px, py));
-                    }
+        let a: Vec<&ImageInfo> = src.images.iter().filter(|i| i.page == pg && i.color_space != "inline").collect();
+        let b: Vec<&ImageInfo> = out.images.iter().filter(|i| i.page == pg && i.color_space != "inline").collect();
+        let src_trans = src.pages.iter().any(|p| p.index == pg && p.uses_transparency());
+        let out_trans = out.pages.iter().any(|p| p.index == pg && p.uses_transparency());
+        let flattened = src_trans && !out_trans;
+        let mut used = vec![false; b.len()];
+        let mut unmatched_src = 0;
+        for x in &a {
+            let m = match x.placed {
+                Some(r) => b.iter().enumerate().filter(|(k, y)| !used[*k] && y.placed.is_some_and(|q| iou(r, q) >= 0.8)).max_by(|l, r2| {
+                    iou(r, l.1.placed.unwrap()).partial_cmp(&iou(r, r2.1.placed.unwrap())).unwrap_or(std::cmp::Ordering::Equal)
+                }),
+                None => None,
+            };
+            // legacy pairing for inspections without placement data: same position in an equally long list
+            let m = m.or_else(|| {
+                if x.placed.is_none() && a.len() == b.len() {
+                    let pos = a.iter().position(|z| std::ptr::eq(*z, *x))?;
+                    Some((pos, &b[pos])).filter(|(k, _)| !used[*k])
+                } else {
+                    None
+                }
+            });
+            let Some((k, y)) = m else {
+                unmatched_src += 1;
+                continue;
+            };
+            used[k] = true;
+            let (Some(px), Some(py)) = (x.ppi_x, y.ppi_x) else { continue };
+            if py > px * 1.02 + 1.0 {
+                let size = match (x.placed_w_pt, x.placed_h_pt) {
+                    (Some(w), Some(h)) => format!(" placed {:.1} x {:.1} pt,", w, h),
+                    _ => String::new(),
+                };
+                let from_flatten = flattened && (py - flat_dpi).abs() <= flat_dpi * 0.02 + 1.0 && y.width as f64 > x.width as f64;
+                if from_flatten {
+                    generated += 1;
+                    ev.push(format!(
+                        "p{} {} -> {}:{} source {:.0} ppi ({}x{} px), output {:.0} ppi ({}x{} px): raster generated by transparency flattening at the configured {:.0} ppi; the original image was not resampled (not counted as upsampling)",
+                        pg, x.name, y.name, size, px, x.width, x.height, py, y.width, y.height, flat_dpi
+                    ));
+                } else {
+                    up += 1;
+                    ev.push(format!(
+                        "p{} {} -> {}:{} source {:.0} ppi ({}x{} px), output {:.0} ppi ({}x{} px), expected at most {:.0} ppi: upsampled{}",
+                        pg, x.name, y.name, size, px, x.width, x.height, py, y.width, y.height, px * 1.02 + 1.0,
+                        if flattened { format!(" (page was flattened but the output resolution is not the flatten resolution of {:.0} ppi)", flat_dpi) } else { String::new() }
+                    ));
                 }
             }
-        } else if !a.is_empty() || !b.is_empty() {
-            ev.push(format!("p{}: image count {} -> {} (page rasterised or images merged); per-image comparison skipped", pg, a.len(), b.len()));
+        }
+        let unmatched_out = used.iter().filter(|u| !**u).count();
+        if (unmatched_src > 0 || unmatched_out > 0) && (!a.is_empty() || !b.is_empty()) {
+            let why = if flattened { "transparency was flattened, so output images are generated rasters" } else { "images were merged, split or rasterised" };
+            ev.push(format!("p{}: {} source / {} output images; {} source and {} output images have no counterpart ({}); only paired images are compared", pg, a.len(), b.len(), unmatched_src, unmatched_out, why));
         }
     }
     let st = if fail || up > 0 { S::Fail } else { S::Pass };
     CheckResult::new("out.ppi", "Image resolution and no upsampling", st, "output images respect the downsampling targets and are never upsampled")
-        .measured(format!("{} source images, {} output images, {} upsampled", src.images.len(), out.images.len(), up))
+        .measured(format!("{} source images, {} output images, {} upsampled, {} raster(s) generated by transparency flattening", src.images.len(), out.images.len(), up, generated))
         .evidence(ev)
         .tool(tool)
+}
+
+fn iou(a: [f64; 4], b: [f64; 4]) -> f64 {
+    let w = (a[2].min(b[2]) - a[0].max(b[0])).max(0.0);
+    let h = (a[3].min(b[3]) - a[1].max(b[1])).max(0.0);
+    let inter = w * h;
+    let ua = (a[2] - a[0]).max(0.0) * (a[3] - a[1]).max(0.0) + (b[2] - b[0]).max(0.0) * (b[3] - b[1]).max(0.0) - inter;
+    if ua <= 1e-9 { 0.0 } else { inter / ua }
 }
 
 fn black_text_check(o: &ConversionOptions, out: &PdfInspection) -> CheckResult {
@@ -867,4 +963,78 @@ pub fn standalone_checks(
         }
     }
     v
+}
+
+#[cfg(test)]
+mod image_check_tests {
+    use super::*;
+    use crate::inspect::PageInfo;
+
+    fn img(page: u32, name: &str, w: i64, ppi: f64, rect: [f64; 4]) -> ImageInfo {
+        ImageInfo {
+            page,
+            name: name.into(),
+            width: w,
+            height: w,
+            bpc: 8,
+            color_space: "DeviceRGB".into(),
+            filters: vec![],
+            is_mask: false,
+            has_smask: false,
+            ppi_x: Some(ppi),
+            ppi_y: Some(ppi),
+            placed: Some(rect),
+            placed_w_pt: Some(rect[2] - rect[0]),
+            placed_h_pt: Some(rect[3] - rect[1]),
+        }
+    }
+
+    fn insp(images: Vec<ImageInfo>, transparent: bool) -> PdfInspection {
+        let page = PageInfo { index: 1, transparency_reasons: if transparent { vec!["image with soft mask".into()] } else { vec![] }, ..Default::default() };
+        PdfInspection { page_count: 1, pages: vec![page], images, ..Default::default() }
+    }
+
+    const R1: [f64; 4] = [10.0, 10.0, 45.0, 45.0];
+    const R2: [f64; 4] = [60.0, 10.0, 95.0, 45.0];
+
+    #[test]
+    fn flatten_generated_raster_is_not_upsampling() {
+        let o = ConversionOptions::default();
+        let src = insp(vec![img(1, "Im1", 160, 328.0, R1), img(1, "Im2", 144, 288.0, R2)], true);
+        let out = insp(vec![img(1, "Im7", 292, 600.0, R1), img(1, "Im8", 292, 600.0, R2)], false);
+        let r = image_check(&o, &src, &out);
+        assert_ne!(r.status, S::Fail, "{:?}", r.evidence);
+        assert!(r.evidence.iter().any(|e| e.contains("generated by transparency flattening")), "{:?}", r.evidence);
+    }
+
+    #[test]
+    fn genuine_upsampling_on_a_flattened_page_still_fails() {
+        let o = ConversionOptions::default();
+        let src = insp(vec![img(1, "Im1", 160, 328.0, R1)], true);
+        // 450 ppi is neither the source resolution nor the 600 ppi flatten resolution
+        let out = insp(vec![img(1, "Im7", 219, 450.0, R1)], false);
+        let r = image_check(&o, &src, &out);
+        assert_eq!(r.status, S::Fail, "{:?}", r.evidence);
+        let e = r.evidence.join("\n");
+        assert!(e.contains("p1 Im1 -> Im7") && e.contains("source 328 ppi") && e.contains("output 450 ppi") && e.contains("upsampled"), "{e}");
+    }
+
+    #[test]
+    fn upsampling_on_a_page_without_transparency_fails_even_at_the_flatten_resolution() {
+        let o = ConversionOptions::default();
+        let src = insp(vec![img(1, "Im1", 160, 328.0, R1)], false);
+        let out = insp(vec![img(1, "Im7", 292, 600.0, R1)], false);
+        let r = image_check(&o, &src, &out);
+        assert_eq!(r.status, S::Fail, "{:?}", r.evidence);
+    }
+
+    #[test]
+    fn pairing_uses_the_placed_rectangle_not_the_order() {
+        let o = ConversionOptions::default();
+        let src = insp(vec![img(1, "Im1", 160, 328.0, R1), img(1, "Im2", 144, 288.0, R2)], false);
+        // output lists the images in the opposite order, unchanged resolution
+        let out = insp(vec![img(1, "Im9", 144, 288.0, R2), img(1, "Im8", 160, 328.0, R1)], false);
+        let r = image_check(&o, &src, &out);
+        assert_eq!(r.status, S::Pass, "{:?}", r.evidence);
+    }
 }

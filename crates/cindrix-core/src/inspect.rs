@@ -133,6 +133,14 @@ pub struct ImageInfo {
     /// Effective pixels per inch along the placed width / height.
     pub ppi_x: Option<f64>,
     pub ppi_y: Option<f64>,
+    /// Placed rectangle in default user space points [x0, y0, x1, y1] (bounding box of the transformed unit square).
+    #[serde(default)]
+    pub placed: Option<[f64; 4]>,
+    /// Placed width / height in points (length of the transformed unit axes).
+    #[serde(default)]
+    pub placed_w_pt: Option<f64>,
+    #[serde(default)]
+    pub placed_h_pt: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -556,6 +564,9 @@ impl<'a> Scan<'a> {
                             has_smask: false,
                             ppi_x,
                             ppi_y,
+                            placed: placed_rect(&ctm),
+                            placed_w_pt: placed_len(&ctm).0,
+                            placed_h_pt: placed_len(&ctm).1,
                         });
                     }
                 }
@@ -652,6 +663,9 @@ impl<'a> Scan<'a> {
                     has_smask,
                     ppi_x,
                     ppi_y,
+                    placed: placed_rect(ctm),
+                    placed_w_pt: placed_len(ctm).0,
+                    placed_h_pt: placed_len(ctm).1,
                 });
             }
             "Form" => {
@@ -695,6 +709,24 @@ impl<'a> Scan<'a> {
             _ => {}
         }
     }
+}
+
+fn placed_rect(m: &Mat) -> Option<[f64; 4]> {
+    let pts = [(m[4], m[5]), (m[0] + m[4], m[1] + m[5]), (m[2] + m[4], m[3] + m[5]), (m[0] + m[2] + m[4], m[1] + m[3] + m[5])];
+    if pts.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+        return None;
+    }
+    let x0 = pts.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+    let x1 = pts.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+    let y0 = pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    let y1 = pts.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+    Some([r2(x0), r2(y0), r2(x1), r2(y1)])
+}
+
+fn placed_len(m: &Mat) -> (Option<f64>, Option<f64>) {
+    let w = (m[0] * m[0] + m[1] * m[1]).sqrt();
+    let h = (m[2] * m[2] + m[3] * m[3]).sqrt();
+    (Some(r2(w)).filter(|_| w > 1e-6), Some(r2(h)).filter(|_| h > 1e-6))
 }
 
 fn ppi(w: i64, h: i64, ctm: &Mat) -> (Option<f64>, Option<f64>) {

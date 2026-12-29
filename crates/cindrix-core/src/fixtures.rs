@@ -419,6 +419,106 @@ pub fn book(pages: usize) -> Vec<u8> {
     build_document(&specs, |_| {})
 }
 
+
+/// A smooth RGB image (diagonal gradient plus a disc) so that edges are real artwork edges, not noise.
+fn artwork_image(w: usize, h: usize, extra: &str) -> Vec<u8> {
+    let mut data = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (x as f64 / w as f64, y as f64 / h as f64);
+            let (dx, dy) = (fx - 0.5, fy - 0.5);
+            let disc = dx * dx + dy * dy < 0.09;
+            let (r, g, b) = if disc { (200.0, 40.0 + 120.0 * fy, 60.0) } else { (40.0 + 150.0 * fx, 90.0 + 100.0 * fy, 160.0 - 80.0 * fx) };
+            data.extend_from_slice(&[r as u8, g as u8, b as u8]);
+        }
+    }
+    let mut out = format!("<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 {} /Length {} >>\nstream\n", w, h, extra, data.len()).into_bytes();
+    out.extend_from_slice(&data);
+    out.extend_from_slice(b"\nendstream");
+    out
+}
+
+/// A soft mask: radial alpha falloff.
+fn soft_mask(w: usize, h: usize) -> Vec<u8> {
+    let mut data = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            let (dx, dy) = (x as f64 / w as f64 - 0.5, y as f64 / h as f64 - 0.5);
+            let d = (dx * dx + dy * dy).sqrt() * 2.0;
+            data.push((255.0 * (1.0 - d).clamp(0.0, 1.0)) as u8);
+        }
+    }
+    let mut out = format!("<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n", w, h, data.len()).into_bytes();
+    out.extend_from_slice(&data);
+    out.extend_from_slice(b"\nendstream");
+    out
+}
+
+/// Representative stand-in for the owner's "Fantasy-Chapter-01.pdf" (the owner's file is not available): 21 pages of
+/// 6 x 9 in with NO TrimBox, unembedded Helvetica text in DeviceGray and CMYK black, RGB/CMYK/gray artwork, one ~300 PPI
+/// RGB picture on pages 5 and 11, and page 17 with soft-mask transparency: ten placements at 327.68 PPI and one at 288 PPI
+/// (the values the owner measured), plus a half-transparent panel.
+pub fn fantasy_chapter() -> Vec<u8> {
+    fantasy_chapter_shifted(0.0, 0.0)
+}
+
+/// The same document with every page's content moved by (dx, dy) points (used to prove that real displacement is caught).
+pub fn fantasy_chapter_shifted(dx: f64, dy: f64) -> Vec<u8> {
+    let mut b = PdfBuilder::new();
+    let catalog = b.reserve();
+    let pages_id = b.reserve();
+    let photo = b.add(artwork_image(450, 300, ""));
+    let mask = b.add(soft_mask(160, 160));
+    let img327 = b.add(artwork_image(160, 160, &format!("/SMask {} 0 R", mask)));
+    let mask288 = b.add(soft_mask(144, 144));
+    let img288 = b.add(artwork_image(144, 144, &format!("/SMask {} 0 R", mask288)));
+    let font = "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> /F2 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >> >>";
+    let mut kids = Vec::new();
+    for n in 1..=21usize {
+        let mut c = String::new();
+        if dx != 0.0 || dy != 0.0 {
+            c.push_str(&format!("1 0 0 1 {} {} cm\n", dx, dy));
+        }
+        // running head in DeviceGray, body text in CMYK black
+        c.push_str(&format!("BT /F2 11 Tf 0.2 g 50 610 Td (Chapter One - The Ashen Road) Tj ET\n0.6 g 50 600 m 382 600 l S\n"));
+        c.push_str("BT /F1 10 Tf 0 0 0 1 k 50 570 Td 13 TL\n");
+        for l in 0..30 {
+            c.push_str(&format!("(Line {} of page {}: the quick brown fox jumps over the lazy dog and walks the ashen road.) Tj T*\n", l + 1, n));
+        }
+        c.push_str("ET\n");
+        let mut xo = String::new();
+        if n == 3 || n == 9 {
+            c.push_str("0.9 0.2 0 0.1 k 50 80 332 60 re f 0 0.8 0.9 0 k 50 150 150 30 re f\n");
+        }
+        if n == 5 || n == 11 {
+            // ~300 PPI: 450 px over 108 pt = 450 ppi... use 432 px wide placement = 1.5 in -> 300 ppi
+            c.push_str("q 108 0 0 72 50 400 cm /P0 Do Q\n");
+            xo.push_str(&format!("/P0 {} 0 R ", photo));
+        }
+        let mut gs = String::new();
+        if n == 17 {
+            gs = "/ExtGState << /GS1 << /ca 0.5 /CA 0.5 >> >>".to_string();
+            
+            for i in 0..10usize {
+                let (x, y) = (50.0 + (i % 5) as f64 * 62.0, 70.0 + (i / 5) as f64 * 70.0);
+                c.push_str(&format!("q 35.15625 0 0 35.15625 {} {} cm /S{} Do Q\n", x, y, i));
+                xo.push_str(&format!("/S{} {} 0 R ", i, img327));
+            }
+            c.push_str("q 36 0 0 36 50 210 cm /S10 Do Q\n");
+            xo.push_str(&format!("/S10 {} 0 R ", img288));
+            gs = format!("{} /Dummy 0", gs);
+            gs = gs.replace(" /Dummy 0", "");
+        }
+        let res = format!("{} {} /XObject << {} >>", font, gs, xo);
+        let cid = b.add_stream("", c.as_bytes());
+        let pid = b.add(format!("<< /Type /Page /Parent {} 0 R /MediaBox [0 0 432 648] /Contents {} 0 R /Resources << {} >> >>", pages_id, cid, res).into_bytes());
+        kids.push(format!("{} 0 R", pid));
+    }
+    b.set(pages_id, format!("<< /Type /Pages /Kids [{}] /Count 21 >>", kids.join(" ")).into_bytes());
+    b.set(catalog, format!("<< /Type /Catalog /Pages {} 0 R >>", pages_id).into_bytes());
+    b.finish(catalog, None)
+}
+
 pub fn write(dir: &Path, name: &str, data: &[u8]) -> PathBuf {
     let p = dir.join(name);
     std::fs::write(&p, data).expect("write fixture");
@@ -438,5 +538,6 @@ pub fn write_all(dir: &Path) -> Vec<PathBuf> {
         write(dir, "ink_patches.pdf", &ink_patches()),
         write(dir, "black_text.pdf", &black_text()),
         write(dir, "mixed_color.pdf", &mixed_color()),
+        write(dir, "fantasy_chapter.pdf", &fantasy_chapter()),
     ]
 }

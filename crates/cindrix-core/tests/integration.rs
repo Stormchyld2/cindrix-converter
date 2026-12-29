@@ -1362,3 +1362,59 @@ fn validator_fails_closed_when_it_cannot_execute() {
     let v = r.verdict();
     assert!(!v.independently_verified && v.unverified_compliance);
 }
+
+#[test]
+fn cv_at_020_flattened_pages_are_not_false_alignment_failures_but_real_displacement_still_fails() {
+    let g = need_gs!();
+    let e = env();
+    let input = e.fx.join("fantasy_chapter.pdf");
+    let cancel = AtomicBool::new(false);
+    // 1. PDF/X-1a with transparency flattening (page 17 becomes raster) must pass the alignment check
+    let mut o = x_opts(OutputStandard::PdfX1a);
+    o.reconstruct_missing_trim = true;
+    o.bleed_inches = 0.0;
+    let r = run(g, &job(&e, &input, o));
+    assert!(r.output_path.is_some(), "{}", r.status_reason);
+    let vis = check(&r, "out.visual");
+    assert_eq!(vis.status, S::Pass, "{:?}", vis);
+    let cmp = r.visual_compare.as_ref().unwrap();
+    assert!(cmp[16].mismatch < 0.02, "flattened page 17 mismatch {}", cmp[16].mismatch);
+    // 2. PDF/X-4 preserves transparency: also aligned
+    let mut o4 = x_opts(OutputStandard::PdfX4);
+    o4.reconstruct_missing_trim = true;
+    o4.bleed_inches = 0.0;
+    let r4 = run(g, &job(&e, &input, o4));
+    assert_eq!(check(&r4, "out.visual").status, S::Pass);
+    assert!(r4.visual_compare.as_ref().unwrap()[16].mismatch < 0.02);
+    // 3. genuine displacement: the same document with all content moved must be caught, with a diagnosis
+    let flagged = |dx: f64, dy: f64, name: &str| {
+        let f = fixtures::write(&e.fx, name, &fixtures::fantasy_chapter_shifted(dx, dy));
+        let v = analysis::compare_visual(g, &input, &f, &cancel, &mut |_| {}).unwrap();
+        v
+    };
+    let v = flagged(2.0, 0.0, "fantasy_s20.pdf");
+    let n = v.iter().filter(|p| p.displaced() || p.mismatch > 0.05).count();
+    assert!(n >= 20, "2 pt displacement detected on only {n} of 21 pages");
+    let se = v[0].shift_estimate.as_ref().unwrap();
+    assert!((se.dx_pt - 2.0).abs() < 0.6 && se.dy_pt.abs() < 0.6, "estimated {:+.1}/{:+.1} pt", se.dx_pt, se.dy_pt);
+    let v = flagged(0.0, -3.0, "fantasy_down.pdf");
+    assert!(v.iter().filter(|p| p.displaced()).count() >= 20);
+    let se = v[0].shift_estimate.as_ref().unwrap();
+    assert!((se.dy_pt - 3.0).abs() < 0.6, "estimated dy {:+.1}", se.dy_pt);
+    // sub-point movement (0.5 pt and 1 pt) is inside the tolerance (renderer rounding), not flagged
+    for (d, n) in [(0.5, "fantasy_s05.pdf"), (1.0, "fantasy_s10.pdf")] {
+        let v = flagged(d, 0.0, n);
+        assert!(v.iter().all(|p| !p.displaced() && p.mismatch <= 0.05), "{d} pt movement flagged");
+    }
+    // unmoved flattened pages: no displacement estimate above zero
+    for p in r.visual_compare.as_ref().unwrap() {
+        assert!(!p.displaced(), "false displacement on page {}: {:?}", p.page, p.shift_estimate);
+    }
+    // the failure text names pages, size of movement and values
+    let v = flagged(3.0, 0.0, "fantasy_s30.pdf");
+    let si = cindrix_core::inspect::inspect_pdf(&input).unwrap();
+    let c = cindrix_core::checks::visual_check(&si, &si, Some(&v));
+    assert_eq!(c.status, S::Fail);
+    assert!(c.evidence.iter().any(|t| t.starts_with("p1:") && t.contains("displaced by +3.0 pt horizontally")), "{:?}", c.evidence);
+}
+
