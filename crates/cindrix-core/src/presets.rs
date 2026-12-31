@@ -370,7 +370,7 @@ pub fn builtin() -> Vec<PrinterProfile> {
     let lulu_src = vec![src("Lulu Book Creation Guide", "https://assets.lulu.com/media/guides/en/lulu-book-creation-guide.pdf", "2026-12-29", "full")];
     let mixam_src = vec![
         src("Mixam: How to set up your files (file setup)", "https://www.mixam.com/support/filesetup", "2026-12-31", "full for the items listed in the notes; the page gives no PDF/X version, resolution or ink limit"),
-        src("Mixam: Do your artwork files match your quote? (checklist)", "https://www.mixam.com/support/checklist", "2026-12-27 (re-fetch on 2026-12-31 failed at the site, so not re-verified)", "full for the items listed in the notes; gives resolution, bleed, quiet area and page-count rule, no PDF version, ICC, fonts or ink limit"),
+        src("Mixam: Do your artwork files match your quote? (checklist)", "https://www.mixam.com/support/checklist", "2026-12-27", "NOT re-verified on 2026-12-31 (the page failed to load at the site); full on 2026-12-27 for the items listed in the notes; gives resolution, bleed, quiet area and page-count rule, no PDF version, ICC, fonts or ink limit"),
     ];
     let x13 = vec![OutputStandard::PdfX1a, OutputStandard::PdfX3];
     let mut v = Vec::new();
@@ -535,7 +535,7 @@ mod tests {
         }
         for p in v.iter().filter(|p| p.printer != "Generic / Custom") {
             assert!(!p.sources.is_empty(), "{} lacks sources", p.id);
-            assert!(p.sources.iter().all(|s| ["2026-12-26", "2026-12-27", "2026-12-29"].contains(&s.verified_on.as_str())));
+            assert!(p.sources.iter().all(|s| ["2026-12-26", "2026-12-27", "2026-12-29", "2026-12-31"].contains(&s.verified_on.as_str())));
         }
         let ids: std::collections::HashSet<_> = v.iter().map(|p| &p.id).collect();
         assert_eq!(ids.len(), v.len());

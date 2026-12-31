@@ -232,3 +232,6 @@ environment (qpdf, mutool and pdfinfo are present but check PDF syntax, not PDF/
 **Unverified** classification is retained everywhere; the application and reports make no PDF/X compliance claim. Ghostscript conversion,
 the render comparison and internal checks are not substituted. To verify independently the owner needs a PDF/X validator (for example
 Acrobat Preflight or the printer's own checker) run on the exported file; a build-in validator would be a separate decision.
+
+Note: run 53016814744 (commit 435b365) stopped at the unit-test stage (no artifact): the profile-source test only allowed earlier
+verification dates and I had not re-run the unit tests after changing the source dates. Corrected in the next commit; superseded run.
