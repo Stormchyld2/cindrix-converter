@@ -29,3 +29,10 @@ Remote conversion, OCR, merge/split suite, editor, digital signing, plugin marke
 ## Phase 3 — owner acceptance remediation (2026-12-27)
 
 Executed from `OWNER-DIRECTIVE-3-ACCEPTANCE-REMEDIATION.md` in the order A, B, D, C, F, E, G, H, I, J, K, L, M with one verified commit per package on `feature/converter-packages-1-3` (see the commit list in the final delivery report). Status per requirement is in `ACCEPTANCE.md` (Phase 3 matrix). Not merged to `main`, no release, repository private.
+
+## Remediation Package 02 (2026-12-31)
+
+Register: X-1a alignment on the owner fixture (CV-AT-020/022) root-caused and fixed without changing tolerances; displacement estimate
+repaired (2 pt on 21/21 pages); preview feedback loop (CV-AT-024); numeric input and section state (CV-AT-026); profile limit restore,
+required minimum, labels (CV-AT-012/025/028); report scopes, names, presentation (CV-AT-019/027); validator checking state (CV-AT-023).
+Log: details, evidence and open decisions in `docs/REMEDIATION-02.md`; dispositions in `docs/ACCEPTANCE.md`.

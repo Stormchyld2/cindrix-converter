@@ -210,3 +210,33 @@ need a human looking at a real display stay owner checks. Nothing here is a publ
 Known limitations: drag and drop from Explorer remains an owner check (the runner cannot perform it); uniform shifts below
 2 pt are not flagged and shifts between 2 and about 3.6 pt are caught only where the second look is triggered; PDF/X stays
 Unverified; FOGRA51/52 are not bundled.
+
+## Owner Acceptance Remediation Package 02 (CV-AT-001 to CV-AT-028)
+
+Root causes, evidence per environment, decisions and limitations: `docs/REMEDIATION-02.md`. Dispositions: **Verified resolved** (evidence
+in the stated environment, no open owner observation), **Partially verified**, **Confirmed open**, **Requires owner acceptance**,
+**Blocked**, **Not applicable**. Passing tests alone never yields "Verified resolved" for an owner-observed defect. CV-AT-023..028 are
+the identifiers used for the Package 02 sections; the mapping of 025 (profile restore and override tracking, required minimum) and 028
+(labels, threshold display, profile audit) to the directive's section 4 is my reading of it.
+
+| ID | Disposition | Evidence / what is missing |
+|---|---|---|
+| 001 | Verified resolved | Windows selftest `settings-validator-text-current` (Package 01 run); unchanged |
+| 002, 003 | Partially verified | layout selftests pass (Linux, Windows); owner display check outstanding |
+| 004 | Confirmed open | owner still saw clipping; not reproduced here; hardened and `footer-visible-*` selftests added; needs owner retest at real scaling |
+| 005 | Verified resolved | prospective wording; Windows steps (Package 01) |
+| 006 to 009 | Verified resolved | unit/integration tests, Windows run (Package 01); no new owner finding |
+| 010 | Partially verified | footer status moved out of flow; owner retest at supported sizes outstanding |
+| 011 | Partially verified | device-pixel render verified (`preview-fit-1to1`); owner visual confirmation outstanding |
+| 012 | Requires owner acceptance | preserved behaviours verified; new advisory/required semantics (decision 3) |
+| 013 to 018 | Verified resolved | `cv_at_013_to_018_...`, Windows steps; Generic permitting all standards is decision 2 |
+| 019 | Partially verified | new PDF layout checked on rendered pages (Linux); in-app and Windows viewing outstanding |
+| 020 | Partially verified | owner fixture X-1a: page 17 27.3 % -> 0.65 %, all pages pass, X-4 0.48 % (Linux, exact fixture); shifts of 2 pt+ caught 21/21; Windows uses synthetic fixtures only; owner must re-run the exact file; 2 pt threshold is decision 1 |
+| 021 | Verified resolved | `image_check_tests`; owner's file shows 11 images, no upsampling flagged |
+| 022 | Partially verified | page, value, threshold and reason in diagnostics; tone-change note added; owner reading of the exported text outstanding |
+| 023 | Partially verified | "checking..." state implemented; Windows startup timing not observed |
+| 024 | Partially verified | cause analysed (layout feedback), not reproduced on Linux, idle selftests pass on Linux; Windows WebView2 and owner confirmation outstanding |
+| 025 | Requires owner acceptance | restore/tracking verified in tests and selftest; unstated-limit reset and required-minimum semantics are decisions 3 and 4 |
+| 026 | Partially verified | both owner sequences pass with real input events on Linux; not reproduced before the fix; Windows and owner outstanding |
+| 027 | Partially verified | three explicit actions, scope-named files, numbered collisions tested; native save dialogs are an owner check |
+| 028 | Requires owner acceptance | labels and threshold display done; DriveThruRPG and KDP re-read, three publishers not re-read (`docs/PUBLISHER-PROFILES.md`) |
