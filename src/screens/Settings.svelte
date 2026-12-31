@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, pickFile, pickFolder, saveAs } from "../lib/api";
+  import { api, pickFile, pickFolder, saveAs, saveReportAs } from "../lib/api";
   import { app, loadAll, refreshEngine, scheduleSave, toast, errText } from "../lib/state.svelte";
   import type { PortableFinding, RestorePlan, ValidatorStatus } from "../lib/types";
   const s = $derived(app.settings!);
@@ -23,7 +23,7 @@
   const imported = $derived(app.icc.filter((p) => p.meta?.origin !== "bundled"));
 
   async function exportDiag() {
-    const f = await saveAs("cindrix-diagnostics.md", "md");
+    const f = await saveReportAs("diagnostics", "", "md", app.settings?.outputDir ?? "");
     if (!f) return;
     try { await api.exportDiagnostics(f, redact); toast("info", "Diagnostic report saved. It contains no PDF content or document names."); } catch (x) { toast("error", errText(x)); }
   }

@@ -171,6 +171,37 @@ async function scMain(spec: Spec, rec: Rec) {
       rec("preview-fit-1to1", Math.abs(shown - i.naturalWidth) <= 2, `shown ${shown.toFixed(1)} device px, bitmap ${i.naturalWidth} px, dpr ${dpr}`);
     }
   }
+  // CV-AT-027: three explicit report scopes; the source preflight uses the CURRENT settings, the conversion report keeps the job's
+  {
+    const it0 = app.queue.find((x) => x.outputPath && x.jobId);
+    if (it0) {
+      app.selectedId = it0.id;
+      app.screen = "convert";
+      await sleep(400);
+      rec("report-actions", !!q('[data-testid="view-source-preflight"]') && !!q('[data-testid="view-conversion-report"]') && !!q('[data-testid="view-output-preflight"]'), "source preflight / conversion report / output preflight buttons");
+      const keepMin = app.settings!.options.minEffectivePpiWarn;
+      app.settings!.options.minEffectivePpiWarn = 222;
+      await sleep(500);
+      q<HTMLButtonElement>('[data-testid="view-source-preflight"]')!.click();
+      await until(() => app.screen === "preflight" && !!q('[data-testid="pf-report"]') && !q<HTMLButtonElement>('[data-testid="pf-report"]')!.disabled, 60000, "source preflight run").catch(() => {});
+      q<HTMLButtonElement>('[data-testid="pf-report"]')?.click();
+      await sleep(800);
+      const txt = q('[data-testid="pf-report-view"]')?.textContent ?? "";
+      rec("source-preflight-uses-current-settings", /Source preflight report/.test(txt) && /minimum 222 colour/.test(txt) && !/Conversion report/.test(txt), txt.replace(/\s+/g, " ").slice(0, 200));
+      rec("source-preflight-wording", /did not generate or assess any output file/.test(txt) && !/no output exists/i.test(txt), "no 'nothing converted / no output exists' wording");
+      const names = await Promise.all([["sourcePreflight", "pdf"], ["conversionReport", "md"], ["outputPreflight", "json"], ["diagnostics", "pdf"]].map(([k, e]) => (window as any).__TAURI_INTERNALS__.invoke("report_default_path", { kind: k, doc: "C:\\x\\My Book.pdf", ext: e, dir: "" })));
+      rec("report-default-names", names.join(" | ") === "My Book_Source-Preflight.pdf | My Book_Conversion-Report.md | My Book_Output-Preflight.json | CindrixConverter_Diagnostics.pdf", names.join(" | "));
+      app.settings!.options.minEffectivePpiWarn = keepMin;
+      app.screen = "convert";
+      await sleep(400);
+      app.reportJobId = it0.jobId!;
+      await sleep(1500);
+      const rt = q('[data-testid="report"]')?.textContent ?? "";
+      rec("conversion-report-is-historical", /historical/.test(q('[data-testid="report-scope"]')?.textContent ?? "") && !/minimum 222/.test(rt), (q('[data-testid="report-scope"]')?.textContent ?? "").slice(0, 120));
+      app.reportJobId = null;
+      await sleep(300);
+    } else rec("report-actions", false, "no converted item with a job id");
+  }
   // CV-AT-024 (Remediation 02): an idle preview must not re-render, resize or re-zoom (regular and expanded, single and side by side)
   {
     app.screen = "convert";

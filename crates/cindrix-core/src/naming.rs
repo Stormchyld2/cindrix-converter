@@ -118,3 +118,73 @@ mod tests {
         assert_eq!(windows_display_path("C:/a/b.pdf"), r"C:\a\b.pdf");
     }
 }
+
+/// What a report documents. The scope is part of the file name so that two different reports about one document can never be
+/// mistaken for each other (CV-AT-027).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportKind {
+    SourcePreflight,
+    ConversionReport,
+    OutputPreflight,
+    Diagnostics,
+}
+
+/// `<Doc>_Source-Preflight.pdf`, `<Doc>_Conversion-Report.pdf`, `<Doc>_Output-Preflight.pdf`, `CindrixConverter_Diagnostics.pdf`
+/// (same stems for .md and .json). Job ids and timestamps belong inside the report, not in the name.
+pub fn report_file_name(kind: ReportKind, doc: &str, ext: &str) -> String {
+    let stem = |d: &str| {
+        let d = d.rsplit(['/', '\\']).next().unwrap_or(d);
+        let d = d.trim().trim_end_matches(".pdf").trim_end_matches(".PDF");
+        // a converted output is named after its source; the report is about the document, not the suffix
+        let d = d.trim_end_matches("-UNVERIFIED").trim_end_matches("_converted");
+        let clean: String = d.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
+        let clean = clean.trim().trim_end_matches('.').trim().to_string();
+        if clean.is_empty() { "Document".to_string() } else { clean }
+    };
+    match kind {
+        ReportKind::SourcePreflight => format!("{}_Source-Preflight.{ext}", stem(doc)),
+        ReportKind::ConversionReport => format!("{}_Conversion-Report.{ext}", stem(doc)),
+        ReportKind::OutputPreflight => format!("{}_Output-Preflight.{ext}", stem(doc)),
+        ReportKind::Diagnostics => format!("CindrixConverter_Diagnostics.{ext}"),
+    }
+}
+
+/// The first of `Name.ext`, `Name (2).ext`, `Name (3).ext` ... that does not exist in `dir`: an existing report is never the
+/// default target.
+pub fn first_free(dir: &std::path::Path, file_name: &str) -> String {
+    let (stem, ext) = match file_name.rsplit_once('.') {
+        Some((s, e)) => (s.to_string(), format!(".{e}")),
+        None => (file_name.to_string(), String::new()),
+    };
+    for n in 1..10_000u32 {
+        let cand = format!("{}{ext}", numbered(&stem, n));
+        if !dir.join(&cand).exists() {
+            return cand;
+        }
+    }
+    file_name.to_string()
+}
+
+#[cfg(test)]
+mod report_name_tests {
+    use super::*;
+    #[test]
+    fn report_names_carry_scope_and_collisions_are_numbered() {
+        assert_eq!(report_file_name(ReportKind::SourcePreflight, "Fantasy-Chapter-01.pdf", "pdf"), "Fantasy-Chapter-01_Source-Preflight.pdf");
+        assert_eq!(report_file_name(ReportKind::ConversionReport, "My: Book?.pdf", "md"), "My_ Book__Conversion-Report.md");
+        assert_eq!(report_file_name(ReportKind::OutputPreflight, "Book_converted.pdf", "json"), "Book_Output-Preflight.json");
+        assert_eq!(report_file_name(ReportKind::OutputPreflight, "Book_converted-UNVERIFIED.pdf", "pdf"), "Book_Output-Preflight.pdf");
+        assert_eq!(report_file_name(ReportKind::SourcePreflight, "C:\\x\\My Book.pdf", "pdf"), "My Book_Source-Preflight.pdf");
+        assert_eq!(report_file_name(ReportKind::Diagnostics, "", "pdf"), "CindrixConverter_Diagnostics.pdf");
+        assert_eq!(report_file_name(ReportKind::SourcePreflight, "", "pdf"), "Document_Source-Preflight.pdf");
+        let d = std::env::temp_dir().join(format!("cvrn{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let n = "A_Source-Preflight.pdf";
+        assert_eq!(first_free(&d, n), n);
+        std::fs::write(d.join(n), b"x").unwrap();
+        assert_eq!(first_free(&d, n), "A_Source-Preflight (2).pdf");
+        std::fs::write(d.join("A_Source-Preflight (2).pdf"), b"x").unwrap();
+        assert_eq!(first_free(&d, n), "A_Source-Preflight (3).pdf");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

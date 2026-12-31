@@ -1307,6 +1307,26 @@ fn profile_deviations(st: State<AppState>, options: ConversionOptions, id: Strin
     Ok(p.deviations(&options))
 }
 
+/// Default save target for a report: `<dir>/<Doc>_<Scope>.<ext>`, numbered (2), (3)... if that name is taken, so an existing
+/// report is never the silent default target. `kind`: sourcePreflight | conversionReport | outputPreflight | diagnostics.
+#[tauri::command]
+fn report_default_path(kind: String, doc: String, ext: String, dir: String) -> Result<String, String> {
+    use cindrix_core::naming::{first_free, report_file_name, ReportKind};
+    let k = match kind.as_str() {
+        "sourcePreflight" => ReportKind::SourcePreflight,
+        "conversionReport" => ReportKind::ConversionReport,
+        "outputPreflight" => ReportKind::OutputPreflight,
+        "diagnostics" => ReportKind::Diagnostics,
+        _ => return Err("unknown report kind".into()),
+    };
+    let name = report_file_name(k, &doc, &ext);
+    let d = PathBuf::from(&dir);
+    if dir.trim().is_empty() || !d.is_dir() {
+        return Ok(name);
+    }
+    Ok(d.join(first_free(&d, &name)).display().to_string())
+}
+
 /// Write text chosen through a native "save as" dialog (reports, exported diagnostics).
 #[tauri::command]
 fn save_text(path: String, contents: String) -> Result<(), String> {
@@ -1433,6 +1453,7 @@ pub fn run() {
             validate_options,
             apply_preset,
             save_text,
+            report_default_path,
             exit_app,
             window_info,
         ])

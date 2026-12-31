@@ -82,6 +82,12 @@ export async function pickFile(name: string, extensions: string[]): Promise<stri
   const r = await open({ multiple: false, filters: [{ name, extensions }] });
   return typeof r === "string" ? r : null;
 }
+export type ReportKind = "sourcePreflight" | "conversionReport" | "outputPreflight" | "diagnostics";
+/** Save a report: the default name states its scope (<Doc>_Source-Preflight.pdf ...), is numbered if taken, and the person still chooses the location and may edit the name. */
+export async function saveReportAs(kind: ReportKind, doc: string, ext: string, dir: string): Promise<string | null> {
+  const def = await invoke<string>("report_default_path", { kind, doc: doc.split(/[\\/]/).pop() ?? doc, ext, dir });
+  return await save({ defaultPath: def, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
+}
 export async function saveAs(name: string, ext: string): Promise<string | null> {
   return await save({ defaultPath: name, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
 }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import FontTable from "./FontTable.svelte";
-  import { api, saveAs } from "../lib/api";
+  import { api, saveReportAs } from "../lib/api";
   import { app, toast, errText } from "../lib/state.svelte";
   import type { Report, ReportView } from "../lib/types";
   import { jobText, readinessText, fmtBox, plannedCategoryText } from "../lib/format";
@@ -19,7 +19,7 @@
   });
   async function exp(fmt: "json" | "md" | "pdf") {
     if (!report) return;
-    const p = await saveAs(`report-${report.jobId}.${fmt}`, fmt);
+    const p = await saveReportAs("conversionReport", report.sourcePath, fmt, app.settings?.outputDir ?? "");
     if (!p) return;
     try { await api.exportReport(report.jobId, fmt, p); toast("info", "Report saved."); } catch (e) { toast("error", errText(e)); }
   }
@@ -29,7 +29,7 @@
 </script>
 <div class="modal-bg" role="dialog" aria-modal="true" aria-label="Conversion report">
   <div class="modal">
-    <header>Conversion report <span style="flex:1"></span>
+    <header>Conversion report <span class="hint" data-testid="report-scope">{report ? `historical: settings and results of the conversion started ${report.startedAt}` : ""}</span><span style="flex:1"></span>
       <button onclick={() => exp("pdf")} disabled={!report} data-testid="report-pdf">Save as PDF</button>
       <button onclick={() => exp("md")} disabled={!report}>Export Markdown</button>
       <button onclick={() => exp("json")} disabled={!report}>Export JSON</button>

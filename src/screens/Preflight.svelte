@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, pickFile, saveAs, exportPreflightReport, preflightReportView } from "../lib/api";
+  import { api, pickFile, saveAs, saveReportAs, exportPreflightReport, preflightReportView } from "../lib/api";
   import { app, toast, errText, printer } from "../lib/state.svelte";
   import type { PreflightResult } from "../lib/types";
   import { bytes, fmtBox, readinessText, standardLabel } from "../lib/format";
@@ -37,7 +37,7 @@
   async function exportReport(fmt: "md" | "pdf" | "json") {
     const r = reportObj();
     if (!r) return;
-    const p = await saveAs(`preflight-report.${fmt}`, fmt);
+    const p = await saveReportAs(r.mode === "source" ? "sourcePreflight" : "outputPreflight", r.path, fmt, app.settings?.outputDir ?? "");
     if (p) { try { await exportPreflightReport(r, fmt, p); toast("info", "Saved."); } catch (e) { toast("error", errText(e)); } }
   }
   async function exportJson() {
@@ -56,12 +56,12 @@
       <label class="hint" style="width:auto"><input type="checkbox" bind:checked={withInk} disabled={!app.engine?.ok} /> Measure ink coverage (needs the engine; slower)</label>
       <button class="primary" data-testid="pf-run" onclick={run} disabled={!path || busy}>{busy ? "Analyzing…" : "Run Preflight"}</button>
       <button onclick={exportJson} disabled={!res}>Export raw JSON</button>
-      <button data-testid="pf-report" onclick={openReport} disabled={!res}>Source report…</button></div>
+      <button data-testid="pf-report" onclick={openReport} disabled={!res}>{mode === "source" ? "Source preflight report…" : "Output preflight report…"}</button></div>
     <div class="hint">Target: {standardLabel[s.options.standard]} · printer profile {s.printerId}. Standalone preflight never modifies the file.</div>
   </div>
   {#if showReport && view}
     <div class="card" data-testid="pf-report-view">
-      <div class="row"><b>Source preflight report</b><span style="flex:1"></span>
+      <div class="row"><b data-testid="pf-report-title">{ran?.mode === "source" ? "Source preflight report" : "Output preflight report"}</b><span class="hint">{ran?.mode === "source" ? "current source file, measured now against your current settings (not a conversion result)" : "the file below, measured now against the selected standard and profile"}</span><span style="flex:1"></span>
         <button data-testid="pf-export-md" onclick={() => exportReport("md")}>Export Markdown</button>
         <button data-testid="pf-export-pdf" onclick={() => exportReport("pdf")}>Export PDF</button>
         <button data-testid="pf-export-json" onclick={() => exportReport("json")}>Export JSON</button>

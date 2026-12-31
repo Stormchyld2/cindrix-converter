@@ -299,7 +299,9 @@
     </section>
     <section class="panel" aria-label="Preflight" style="flex:1 1 0">
       <h3>Preflight Checks <span class="sp"></span>
-        <button onclick={() => it && (it.jobId ? (app.reportJobId = it.jobId) : openPreflight(it.path, "source"))} disabled={!it}>View Report…</button></h3>
+        <button data-testid="view-source-preflight" title="Measure the current source file now against your current settings" onclick={() => it && openPreflight(it.path, "source")} disabled={!it}>Source preflight…</button>
+        <button data-testid="view-conversion-report" title="The saved report of the last conversion of this file, with the settings used at that time" onclick={() => it?.jobId && (app.reportJobId = it.jobId)} disabled={!it?.jobId}>Conversion report…</button>
+        <button data-testid="view-output-preflight" title="Check the converted output file" onclick={() => it?.outputPath && openPreflight(it.outputPath, "file")} disabled={!it?.outputPath}>Output preflight…</button></h3>
       <div class="body" style="padding:0"><PreflightPanel item={it} /></div>
     </section>
   </div>
