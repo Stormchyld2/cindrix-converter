@@ -25,12 +25,32 @@ fn run(args: &[String]) -> Result<(), String> {
                 let n: usize = n.parse().map_err(|_| "bad page count")?;
                 println!("{}", fixtures::write(&dir, &format!("book_{n}.pdf"), &fixtures::book(n)).display());
             }
+            println!("{}", fixtures::write(&dir, "softmask_tone.pdf", &fixtures::softmask_tone_page()).display());
             Ok(())
         }
         Some("inspect") => {
             let p = PathBuf::from(args.get(1).ok_or("usage: inspect <pdf>")?);
             let i = inspect::inspect_pdf(&p)?;
             println!("{}", serde_json::to_string_pretty(&i).unwrap());
+            Ok(())
+        }
+        Some("compare") => {
+            // alignment check between two PDFs, per page (developer evidence for CV-AT-020)
+            let a = PathBuf::from(args.get(1).ok_or("usage: compare <source.pdf> <output.pdf>")?);
+            let b = PathBuf::from(args.get(2).ok_or("usage: compare <source.pdf> <output.pdf>")?);
+            let app = std::env::current_exe().map_err(|e| e.to_string())?;
+            let e = gs::locate(app.parent().unwrap(), None)?;
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let v = analysis::compare_visual(&e, &a, &b, &cancel, &mut |_| {})?;
+            for p in &v {
+                println!(
+                    "p{:<3} mismatch {:6.2}% displaced {} shift {:?}",
+                    p.page,
+                    p.mismatch * 100.0,
+                    p.displaced(),
+                    p.shift_estimate.as_ref().map(|s| (s.dx_pt, s.dy_pt))
+                );
+            }
             Ok(())
         }
         Some("gs") => {

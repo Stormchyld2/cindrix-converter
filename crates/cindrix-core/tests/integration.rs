@@ -1394,7 +1394,8 @@ fn cv_at_020_flattened_pages_are_not_false_alignment_failures_but_real_displacem
     };
     let v = flagged(2.0, 0.0, "fantasy_s20.pdf");
     let n = v.iter().filter(|p| p.displaced() || p.mismatch > 0.05).count();
-    assert!(n >= 20, "2 pt displacement detected on only {n} of 21 pages");
+    let missed: Vec<String> = v.iter().filter(|p| !(p.displaced() || p.mismatch > 0.05)).map(|p| format!("p{} mismatch {:.3} shift {:?}", p.page, p.mismatch, p.shift_estimate)).collect();
+    assert!(n >= 20, "2 pt displacement detected on only {n} of 21 pages; missed {missed:?}");
     let se = v[0].shift_estimate.as_ref().unwrap();
     assert!((se.dx_pt - 2.0).abs() < 0.6 && se.dy_pt.abs() < 0.6, "estimated {:+.1}/{:+.1} pt", se.dx_pt, se.dy_pt);
     let v = flagged(0.0, -3.0, "fantasy_down.pdf");
@@ -1542,4 +1543,50 @@ fn cv_at_019_source_preflight_report_exports_and_separates_source_from_output() 
     let mut none = rep.clone();
     none.ink = None;
     assert!(none.to_markdown().contains("No ink statement is made"));
+}
+
+/// CV-AT-020 (Remediation 02): PDF/X-1a flattening of a stepped soft-masked picture must not be an alignment failure, and the
+/// same picture moved by 2 pt must still be caught. SYNTHETIC fixture (it does not reproduce the magnitude of the owner's page 17).
+#[test]
+fn cv_at_020_softmask_tone_page_aligns_under_x1a_and_displacement_is_detected() {
+    let g = need_gs!();
+    let e = env();
+    let input = fixtures::write(&e.fx, "softmask_tone.pdf", &fixtures::softmask_tone_page());
+    let mut o = x_opts(OutputStandard::PdfX1a);
+    o.reconstruct_missing_trim = true;
+    o.bleed_inches = 0.0;
+    let r = run(g, &job(&e, &input, o));
+    assert!(r.output_path.is_some(), "{}", r.status_reason);
+    let vis = check(&r, "out.visual");
+    assert_eq!(vis.status, S::Pass, "{:?}", vis);
+    // moved copy of the same page: a 2 pt shift must be reported on page 1
+    let src = std::fs::read(&input).unwrap();
+    let moved = String::from_utf8_lossy(&src).replace("q 225 0 0 225 100 300 cm", "q 225 0 0 225 102 300 cm");
+    assert_ne!(moved.len(), 0);
+    let mp = fixtures::write(&e.fx, "softmask_tone_moved.pdf", moved.as_bytes());
+    let cancel = AtomicBool::new(false);
+    let v = analysis::compare_visual(g, &input, &mp, &cancel, &mut |_| {}).unwrap();
+    assert!(v[0].displaced() || v[0].mismatch > 0.05, "2 pt movement of a soft-masked picture was not detected: {:?}", v[0]);
+}
+
+/// The owner's exact PDF/X-1a fixture (25,400,066 bytes, not stored in the repository). Set CINDRIX_OWNER_FIXTURE to its path to
+/// run: page 17 must align under PDF/X-1a without any tolerance change, and every page must pass.
+#[test]
+fn cv_at_020_owner_fixture_x1a_when_available() {
+    let Ok(path) = std::env::var("CINDRIX_OWNER_FIXTURE") else {
+        eprintln!("CINDRIX_OWNER_FIXTURE not set: owner fixture test skipped");
+        return;
+    };
+    let g = need_gs!();
+    let e = env();
+    let input = std::path::PathBuf::from(path);
+    let mut o = x_opts(OutputStandard::PdfX1a);
+    o.reconstruct_missing_trim = true;
+    o.bleed_inches = 0.0;
+    let r = run(g, &job(&e, &input, o));
+    let vis = check(&r, "out.visual");
+    assert_eq!(vis.status, S::Pass, "{:?}", vis);
+    let cmp = r.visual_compare.as_ref().unwrap();
+    assert!(cmp[16].mismatch <= 0.05, "page 17 mismatch {}", cmp[16].mismatch);
+    assert!(cmp.iter().all(|p| !p.displaced()));
 }

@@ -519,6 +519,44 @@ pub fn fantasy_chapter_shifted(dx: f64, dy: f64) -> Vec<u8> {
     b.finish(catalog, None)
 }
 
+/// One page whose only picture is an RGB image with a stepped soft mask (alpha 0 / 100 / 200 / 255: a faint disc, a ring and
+/// an arrow), the construction that exposed CV-AT-020 on the owner's page 17. Ghostscript's PDF/X-1a flattening composites such an
+/// image in CMYK and changes its tone, while every edge stays where it was. SYNTHETIC: the owner's file is not in the repository.
+pub fn softmask_tone_page() -> Vec<u8> {
+    let (n, mut rgb, mut alpha) = (300usize, Vec::new(), Vec::new());
+    for y in 0..n {
+        for x in 0..n {
+            let (dx, dy) = (x as f64 - 150.0, y as f64 - 150.0);
+            let r = (dx * dx + dy * dy).sqrt();
+            let (c, a) = if r < 118.0 {
+                if r > 108.0 { ([150u8, 60, 50], 255u8) } else if dx.abs() < 14.0 && dy > -70.0 && dy < 70.0 { ([210, 40, 40], 200) } else { ([214, 90, 70], 100) }
+            } else {
+                ([255, 255, 255], 0)
+            };
+            rgb.extend_from_slice(&c);
+            alpha.push(a);
+        }
+    }
+    let mut b = PdfBuilder::new();
+    let catalog = b.reserve();
+    let pages_id = b.reserve();
+    let mut mask = format!("<< /Type /XObject /Subtype /Image /Width {n} /Height {n} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n", alpha.len()).into_bytes();
+    mask.extend_from_slice(&alpha);
+    mask.extend_from_slice(b"\nendstream");
+    let mask = b.add(mask);
+    let mut img = format!("<< /Type /XObject /Subtype /Image /Width {n} /Height {n} /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask {mask} 0 R /Length {} >>\nstream\n", rgb.len()).into_bytes();
+    img.extend_from_slice(&rgb);
+    img.extend_from_slice(b"\nendstream");
+    let img = b.add(img);
+    let font = "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>";
+    let c = "BT /F1 10 Tf 0 0 0 1 k 50 600 Td (Figure 1: a soft-masked picture) Tj ET\nq 225 0 0 225 100 300 cm /Im0 Do Q\n";
+    let cid = b.add_stream("", c.as_bytes());
+    let pid = b.add(format!("<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 432 648] /Contents {cid} 0 R /Resources << {font} /XObject << /Im0 {img} 0 R >> >> >>").into_bytes());
+    b.set(pages_id, format!("<< /Type /Pages /Kids [{pid} 0 R] /Count 1 >>").into_bytes());
+    b.set(catalog, format!("<< /Type /Catalog /Pages {pages_id} 0 R >>").into_bytes());
+    b.finish(catalog, None)
+}
+
 pub fn write(dir: &Path, name: &str, data: &[u8]) -> PathBuf {
     let p = dir.join(name);
     std::fs::write(&p, data).expect("write fixture");

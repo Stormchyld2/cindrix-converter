@@ -298,6 +298,26 @@ pub fn visual_check(src: &PdfInspection, out: &PdfInspection, compare: Option<&[
                     .collect();
                 CheckResult::new("out.visual", "Content alignment (render comparison)", S::Fail, "rendered pages differ in size or content position").evidence(ev)
             };
+            let mut r = r;
+            if r.status == S::Pass {
+                // aligned, but report appearance changes the edge comparison deliberately ignores (flattening, blend space)
+                let notes: Vec<String> = cmp
+                    .iter()
+                    .filter(|p| p.tone_change.is_some_and(|t| t > 0.02))
+                    .take(20)
+                    .map(|p| {
+                        format!(
+                            "p{}: edges aligned ({:.2}% unmatched, limit 5%, no displacement); tone differs by more than {:.0}/255 ink on {:.1}% of the inked area{}",
+                            p.page,
+                            p.mismatch * 100.0,
+                            crate::analysis::TONE_DELTA,
+                            p.tone_change.unwrap_or(0.0) * 100.0,
+                            if src.pages.get(p.page - 1).is_some_and(|q| q.uses_transparency()) && out.pages.get(p.page - 1).is_some_and(|q| !q.uses_transparency()) { " (transparency was flattened into the output colour space; compare the page visually)" } else { "" }
+                        )
+                    })
+                    .collect();
+                r.evidence.extend(notes);
+            }
             r.measured(format!("worst unmatched-edge fraction {:.3}%", worst * 100.0)).expected("<= 5.000% unmatched edges per page").tool("Ghostscript pgmraw render")
         }
     }

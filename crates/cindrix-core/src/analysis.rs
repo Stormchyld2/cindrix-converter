@@ -29,6 +29,7 @@ pub const REFINE_DPI: u32 = 72;
 pub const COMPARE_ALPHA: u32 = 1;
 /// Pages whose first-pass mismatch exceeds this are re-rendered with 4x4 anti-aliasing before any verdict (vector text rendered
 /// aliased differs from the same text rasterised by flattening).
+pub const TONE_DELTA: f32 = 40.0;
 pub const REFINE_ABOVE: f64 = 0.005;
 pub const REFINE_ALPHA: u32 = 4;
 const HINT_MIN_GAIN: f64 = 0.03;
@@ -220,6 +221,11 @@ pub struct PageCompare {
     pub mismatch_first_pass: Option<f64>,
     #[serde(default)]
     pub mismatch_refined: Option<f64>,
+    /// Share (0..1) of the inked area of the anti-aliased render whose total ink differs by more than `TONE_DELTA` levels
+    /// (0-255) between source and output. Informational: edges can be aligned while a flattened or recoloured area looks
+    /// different. Only measured for pages that got the second look.
+    #[serde(default)]
+    pub tone_change: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -264,7 +270,7 @@ pub fn compare_visual(
     raster::render_stream_aa(engine, out, "pgmraw", COMPARE_DPI, COMPARE_ALPHA, cancel, &mut |i, r| {
         progress(i);
         let Some(s) = src_pages.get(i - 1) else {
-            res.push(PageCompare { page: i, same_size: false, src_px: (0, 0), out_px: (r.width, r.height), mismatch: 1.0, mean_abs_diff: 255.0, unmatched_box_pt: None, best_shift_pt: None, mismatch_after_shift: None, shift_estimate: None, refined: false, mismatch_first_pass: None, mismatch_refined: None });
+            res.push(PageCompare { page: i, same_size: false, src_px: (0, 0), out_px: (r.width, r.height), mismatch: 1.0, mean_abs_diff: 255.0, unmatched_box_pt: None, best_shift_pt: None, mismatch_after_shift: None, shift_estimate: None, refined: false, mismatch_first_pass: None, mismatch_refined: None, tone_change: None });
             return Ok(());
         };
         let same = s.width == r.width && s.height == r.height;
@@ -273,7 +279,7 @@ pub fn compare_visual(
             let dw = s.width.abs_diff(r.width);
             let dh = s.height.abs_diff(r.height);
             if dw > 1 || dh > 1 {
-                res.push(PageCompare { page: i, same_size: false, src_px: (s.width, s.height), out_px: (r.width, r.height), mismatch: 1.0, mean_abs_diff: 255.0, unmatched_box_pt: None, best_shift_pt: None, mismatch_after_shift: None, shift_estimate: None, refined: false, mismatch_first_pass: None, mismatch_refined: None });
+                res.push(PageCompare { page: i, same_size: false, src_px: (s.width, s.height), out_px: (r.width, r.height), mismatch: 1.0, mean_abs_diff: 255.0, unmatched_box_pt: None, best_shift_pt: None, mismatch_after_shift: None, shift_estimate: None, refined: false, mismatch_first_pass: None, mismatch_refined: None, tone_change: None });
                 return Ok(());
             }
         }
@@ -310,6 +316,7 @@ pub fn compare_visual(
             refined: false,
             mismatch_first_pass: None,
             mismatch_refined: None,
+            tone_change: None,
         });
         Ok(())
     })?;
@@ -321,11 +328,11 @@ pub fn compare_visual(
     if !suspicious.is_empty() {
         drop(src_pages);
         let mut refined_src: Vec<Raster> = Vec::new();
-        raster::render_pages_aa(engine, src, "pgmraw", REFINE_DPI, REFINE_ALPHA, Some(&suspicious), cancel, &mut |_, r| {
+        raster::render_pages_aa(engine, src, "pamcmyk32", REFINE_DPI, REFINE_ALPHA, Some(&suspicious), cancel, &mut |_, r| {
             refined_src.push(r);
             Ok(())
         })?;
-        raster::render_pages_aa(engine, out, "pgmraw", REFINE_DPI, REFINE_ALPHA, Some(&suspicious), cancel, &mut |i, r| {
+        raster::render_pages_aa(engine, out, "pamcmyk32", REFINE_DPI, REFINE_ALPHA, Some(&suspicious), cancel, &mut |i, r| {
             let Some(s) = refined_src.get(i - 1) else { return Ok(()) };
             let page = suspicious[i - 1];
             let (w, h) = (s.width.min(r.width), s.height.min(r.height));
@@ -334,11 +341,15 @@ pub fn compare_visual(
             }
             let (mism, _) = edge_mismatch(s, &r, w, h);
             let mut absd = 0u64;
+            let ch = s.channels.min(r.channels);
             for y in 0..h {
                 for x in 0..w {
-                    absd += s.data[y * s.width + x].abs_diff(r.data[y * r.width + x]) as u64;
+                    for c in 0..ch {
+                        absd += s.data[(y * s.width + x) * s.channels + c].abs_diff(r.data[(y * r.width + x) * r.channels + c]) as u64;
+                    }
                 }
             }
+            let absd = absd / ch.max(1) as u64;
             let shift = estimate_shift(s, &r, w, h, REFINE_DPI);
             let d = diagnose(s, &r, w, h);
             if let Some(pc) = res.iter_mut().find(|p| p.page == page) {
@@ -356,6 +367,7 @@ pub fn compare_visual(
                 pc.mismatch_after_shift = if m > DIAG_MIN_MISMATCH { d.2 } else { None };
                 pc.shift_estimate = shift;
                 pc.refined = true;
+                pc.tone_change = Some(tone_change(s, &r, w, h));
             }
             Ok(())
         })?;
@@ -370,10 +382,21 @@ fn edge_map(r: &Raster, w: usize, h: usize) -> Vec<bool> {
     let mut e = vec![false; w * h];
     for y in 0..h {
         for x in 0..w {
-            let v = r.data[y * r.width + x] as i32;
-            let right = if x + 1 < w { r.data[y * r.width + x + 1] as i32 } else { v };
-            let down = if y + 1 < h { r.data[(y + 1) * r.width + x] as i32 } else { v };
-            e[y * w + x] = (v - right).abs() > EDGE_LEVEL || (v - down).abs() > EDGE_LEVEL;
+            // an edge exists where ANY channel changes: a tone change that leaves two regions equally bright in grey
+            // (or makes a faint boundary strong) must not create or remove edges (owner fixture page 17, CV-AT-020)
+            let ch = r.channels;
+            let at = |xx: usize, yy: usize, c: usize| r.data[(yy * r.width + xx) * ch + c] as i32;
+            let mut is_edge = false;
+            for c in 0..ch {
+                let v = at(x, y, c);
+                let right = if x + 1 < w { at(x + 1, y, c) } else { v };
+                let down = if y + 1 < h { at(x, y + 1, c) } else { v };
+                if (v - right).abs() > EDGE_LEVEL || (v - down).abs() > EDGE_LEVEL {
+                    is_edge = true;
+                    break;
+                }
+            }
+            e[y * w + x] = is_edge;
         }
     }
     e
@@ -394,13 +417,52 @@ fn near(e: &[bool], w: usize, h: usize, x: usize, y: usize) -> bool {
 const DIAG_MIN_MISMATCH: f64 = 0.02;
 const CORR_SEARCH_PX: i32 = 6;
 
-fn blurred_darkness(r: &Raster, w: usize, h: usize) -> Vec<f32> {
+/// Fraction of the inked pixels (ink in either render) whose total ink differs by more than `TONE_DELTA`.
+fn tone_change(a: &Raster, b: &Raster, w: usize, h: usize) -> f64 {
+    let ink = |r: &Raster, x: usize, y: usize| -> f32 {
+        let ch = r.channels;
+        let base = (y * r.width + x) * ch;
+        let sum: f32 = r.data[base..base + ch].iter().map(|&v| v as f32).sum();
+        if ch == 1 { 255.0 - sum } else { sum.min(255.0) }
+    };
+    let (mut inked, mut changed) = (0u64, 0u64);
+    for y in 0..h {
+        for x in 0..w {
+            let (va, vb) = (ink(a, x, y), ink(b, x, y));
+            if va > 8.0 || vb > 8.0 {
+                inked += 1;
+                if (va - vb).abs() > TONE_DELTA {
+                    changed += 1;
+                }
+            }
+        }
+    }
+    if inked == 0 { 0.0 } else { changed as f64 / inked as f64 }
+}
+
+fn blurred_structure(r: &Raster, w: usize, h: usize) -> Vec<f32> {
     let mut d = vec![0f32; w * h];
     for y in 0..h {
         for x in 0..w {
-            d[y * w + x] = 255.0 - r.data[y * r.width + x] as f32;
+            let ch = r.channels;
+            let base = (y * r.width + x) * ch;
+            let sum: f32 = r.data[base..base + ch].iter().map(|&v| v as f32).sum::<f32>();
+            // grey rasters store brightness, CMYK rasters store ink (total ink, capped, so black text keeps full contrast)
+            d[y * w + x] = if ch == 1 { 255.0 - sum } else { sum.min(255.0) };
         }
     }
+    // Structure, not tone: the gradient magnitude. A page that is mostly one smooth image (owner fixture page 17) has
+    // almost no correlation change when shifted if raw darkness is used, so a 2 pt displacement was invisible there.
+    let mut g = vec![0f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let v = d[y * w + x];
+            let rx = if x + 1 < w { (d[y * w + x + 1] - v).abs() } else { 0.0 };
+            let dy = if y + 1 < h { (d[(y + 1) * w + x] - v).abs() } else { 0.0 };
+            g[y * w + x] = rx.max(dy);
+        }
+    }
+    let mut d = g;
     // 3x3 box blur (separable)
     let mut t = d.clone();
     for y in 0..h {
@@ -450,7 +512,7 @@ fn corr_at(a: &[f32], b: &[f32], w: usize, h: usize, dx: i32, dy: i32, step: usi
 /// Estimate a uniform page displacement (output relative to source) by correlating blurred darkness maps (x search, then y,
 /// then a local refinement). Insensitive to anti-aliasing and tone changes, sensitive to position.
 pub fn estimate_shift(a: &Raster, b: &Raster, w: usize, h: usize, dpi: u32) -> Option<ShiftEstimate> {
-    let (da, db) = (blurred_darkness(a, w, h), blurred_darkness(b, w, h));
+    let (da, db) = (blurred_structure(a, w, h), blurred_structure(b, w, h));
     let c0 = corr_at(&da, &db, w, h, 0, 0, 1);
     let c0c = corr_at(&da, &db, w, h, 0, 0, 3);
     let k = CORR_SEARCH_PX;
