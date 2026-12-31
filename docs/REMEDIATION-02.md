@@ -179,3 +179,10 @@ evidence of no regression on WebView2, not proof of the owner's symptom's absenc
 Build: artifact `CindrixConverter-portable-win-x64` (id 18344770357, 121,327,876 bytes as stored), inner ZIP 122,444,223 bytes,
 SHA-256 `bca08b9e5bf23ed8fd4a6f33133b9e083f98d71ba8a0bc56fb266ef18f3c1891`. Earlier artifacts (6842cbb run 52599995993, a4bc972,
 0882cd5) are untouched. Documentation commits after the build carry `[skip ci]` and do not change the build.
+
+## Updated build after the owner decisions (supersedes the 001d0eff build for acceptance)
+
+Windows run 53007071489, commit `d4090ac04d9778eefc8fc8aba6ce4cfa14d2ee3d`: 233 steps PASS, only the known drag-and-drop pair fails.
+Artifact `CindrixConverter-portable-win-x64` id 18348198087 (121,328,399 bytes as stored), inner ZIP 122,444,196 bytes, SHA-256
+`8d171118ef3adbd0f5ef11f7120548f8a219bf8254796dee46406162031acd25`. The only executable change since 001d0eff is Lulu's required
+minimum resolution (profile data, one test). The 001d0eff artifact (id 18344770357) and all earlier artifacts are preserved.
