@@ -235,3 +235,11 @@ Acrobat Preflight or the printer's own checker) run on the exported file; a buil
 
 Note: run 53016814744 (commit 435b365) stopped at the unit-test stage (no artifact): the profile-source test only allowed earlier
 verification dates and I had not re-run the unit tests after changing the source dates. Corrected in the next commit; superseded run.
+
+### Build after the reconciliation (supersedes d4090ac for acceptance)
+Windows run 53020028315, application commit `085babd8bf0e56a02d21440ff461cb7dcce1c90a`: 234 steps PASS; only `drop-wait` and
+`dragdrop-queued` (real OS drag, automation limitation above) fail. `dragdrop-handler-event` PASSES on WebView2 (handler wiring only).
+Artifact `CindrixConverter-portable-win-x64` id 18353941506 (121,328,153 bytes as stored), inner ZIP 122,444,513 bytes, SHA-256
+`9361b60542df23711bf007e330af92b4e9d59d9c3cba595a54ff862bb287a649`. Previous artifacts (d4090ac id 18348198087, 001d0eff id 18344770357,
+6842cbb, a4bc972, 0882cd5) are preserved. Code changes since d4090ac: IngramSpark B&W colour-mode list, profile source dates, one
+selftest step.
