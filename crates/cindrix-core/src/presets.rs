@@ -447,7 +447,7 @@ pub fn builtin() -> Vec<PrinterProfile> {
         p.max_ppi = Some(600);
         p.flatten_transparency = true;
         p.forbid_marks = true;
-        p.notes.push("KDP: minimum 300 ppi for all images is required; the 600 ppi maximum is only a recommendation (no set maximum; it keeps the file under 650 MB), so it is reported as advice and never fails a file.".into());
+        p.notes.push("KDP: minimum 300 ppi for all images is stated as a minimum specification (worded 'should be at least 300 DPI' and 'Minimum resolution of 300 DPI') but never as a must, so it stays advisory; the 600 ppi maximum is only a recommendation (no set maximum; it keeps the file under 650 MB), so it is reported as advice and never fails a file.".into());
         p.notes.push("KDP states no PDF/X or colour-profile requirement in the pages read; this profile does not force CMYK.".into());
         p.notes.push("Bleed PDF: page 0.125 in wider and 0.25 in taller than trim. Maximum upload 650 MB, spreads not accepted for interiors.".into());
         p.unautomatable.push("Margins by page count, cover calculator dimensions, minimum 7 pt font size".into());
@@ -465,6 +465,8 @@ pub fn builtin() -> Vec<PrinterProfile> {
         p.min_ppi_gray = Some(300);
         p.max_ppi = Some(600);
         p.max_ppi_enforced = true;
+        // the same specification line states the minimum and the maximum; the maximum was already treated as required (owner decision 3, 2026-12-31)
+        p.min_ppi_enforced = true;
         p.notes.push("Lulu states 300 ppi minimum and not to exceed 600 ppi for embedded images; it gives no separate line-art (1-bit) resolution, so none is applied.".into());
         p.tac_limit = Some(270.0);
         p.flatten_transparency = true;
@@ -605,9 +607,11 @@ mod tests {
         assert_eq!((k.max_effective_ppi_warn, k.max_effective_ppi_enforced), (600, false), "KDP's 600 is a recommendation");
         let l = apply("lulu-interior");
         assert_eq!((l.max_effective_ppi_warn, l.max_effective_ppi_enforced), (600, true), "Lulu: not to exceed 600");
+        assert!(l.min_effective_ppi_enforced, "Lulu lists 300 ppi minimum in the same specification line");
         assert_eq!(l.min_effective_ppi_mono, 0, "Lulu gives no line-art resolution; none is invented");
         let m = apply("mixam-interior");
         assert!(m.max_effective_ppi_warn == 400 && !m.max_effective_ppi_enforced);
+        assert!(!k.min_effective_ppi_enforced && !d.min_effective_ppi_enforced && !m.min_effective_ppi_enforced, "KDP says 'should', DriveThru and Mixam give no must");
         // generic keeps the Print Quality defaults
         let g = apply("generic-pdf");
         assert_eq!((g.compression.color.resolution, g.compression.gray.resolution, g.compression.mono.resolution), (300, 300, 1200));

@@ -36,3 +36,9 @@ Register: X-1a alignment on the owner fixture (CV-AT-020/022) root-caused and fi
 repaired (2 pt on 21/21 pages); preview feedback loop (CV-AT-024); numeric input and section state (CV-AT-026); profile limit restore,
 required minimum, labels (CV-AT-012/025/028); report scopes, names, presentation (CV-AT-019/027); validator checking state (CV-AT-023).
 Log: details, evidence and open decisions in `docs/REMEDIATION-02.md`; dispositions in `docs/ACCEPTANCE.md`.
+
+Owner approvals 2026-12-31T17:12Z (register and log): (1) keep the 2 pt uniform-displacement threshold provisionally, document rationale and
+limits; (2) Generic Standard PDF permits all supported standards without bypassing validation; (3) minimum resolution is mandatory only where
+publisher documentation explicitly says so (conformity fix: Lulu minimum required, KDP/DriveThruRPG/Mixam/IngramSpark advisory);
+(4) unstated profile limits restore to application defaults, shown as such. Conformity of 001d0eff was checked: 1, 2 and 4 conformed;
+3 needed the Lulu change, so a new build was produced.

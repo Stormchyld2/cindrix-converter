@@ -135,14 +135,27 @@ CV-AT-004/010: new selftest `footer-visible-*` checks footer, status line, probl
 1280x720 (emulated container sizes; real Windows display scaling remains an owner check). CV-AT-023: the validator is "checking..."
 until the first answer arrives. CV-AT-002/003 untouched; their selftests still pass.
 
-## Decisions needing the owner (not silently promoted)
+## Owner decisions (approved 2026-12-31T17:12Z, all four)
 
-1. The 2 pt uniform-displacement threshold and its limitations (section 1).
-2. Generic Standard PDF permits every output standard including PDF/A; the Generic profile therefore never rejects a standard.
-3. Minimum-resolution enforcement: whether any publisher minimum (KDP states 300 as a requirement) should default to **required**, which
-   rejects every file containing a lower-resolution image, since the converter never upsamples.
-4. Unstated limits now reset to application defaults when a profile is selected (previously inherited): approve or ask for the old behaviour.
-5. Tone-change note threshold (40/255 ink on 2 % of the inked area) is a presentation choice, not a standard.
+1. **2 pt displacement threshold:** retained provisionally, with rationale, demonstrated detection capability and limitations
+   (especially movement below 2 pt, which is accepted by design) documented in section 1. The 5 % unmatched-edge limit and strict
+   fail-closed validation are unchanged.
+2. **Generic Standard PDF:** permits every supported output standard (PDF, X-1a, X-3, X-4, A-1b, A-2b, A-3b). Conformity checked:
+   `generic-pdf` lists all of them; colour-mode, configuration-compatibility and per-standard requirement checks still run (they are
+   not part of the profile). The stricter Generic X-4 and X-1a profiles keep their narrower lists.
+3. **Minimum-resolution enforcement:** a publisher minimum is *required* only where official documentation explicitly establishes it;
+   recommendations stay advisory; owner-configurable either way. Conformity check of 001d0eff found **one discrepancy**: no built-in
+   profile had `min_ppi_enforced`, although Lulu's specification line ("Embedded images are 300 PPI resolution minimum, not exceeding
+   600 PPI", interior and cover) is the same line already treated as required for the maximum. Corrected: Lulu minimums are required.
+   KDP stays advisory: its pages say "should be at least 300 DPI" and "Minimum resolution of 300 DPI" in a specification list, never
+   "must" (the earlier text here and in the KDP profile note that called it "required" overstated the source and was corrected).
+   DriveThruRPG (bare list, no requirement wording), Mixam and IngramSpark (not documented as mandatory / not re-read) stay advisory.
+   Wording is a judgement call on the page text, not a legal reading: the owner can switch any profile with the Advisory/Required selector.
+4. **Unstated profile limits:** reset to application defaults on select/restore; deviations say "application default" versus "profile";
+   verified in code, unit test and Windows selftest (`generic-modified-lists-minimum`, `generic-restore-minimum`). Reports record the
+   options (including the enforcement flags) and print "advisory"/"required" for each limit.
+
+Package 02 remains **pending owner acceptance**. PDF/X compliance remains independently unverified.
 
 ## Known limitations / not verified
 
