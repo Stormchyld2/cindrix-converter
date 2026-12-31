@@ -151,3 +151,18 @@ until the first answer arrives. CV-AT-002/003 untouched; their selftests still p
 * The owner fixture could only be tested locally (Linux, Ghostscript 10.08.1 dev engine); the Windows run uses synthetic fixtures.
 * PDF/X stays "Unverified": no independent PDF/X validator; nothing here claims PDF/X certification.
 * Drag and drop from Explorer and real display scaling remain owner checks.
+
+## Windows evidence (packaged portable app, WebView2, GitHub Actions run 52997175895, commit `001d0eff88f7e5ef34f93afe5b3ce4b741f3a116`)
+
+233 steps PASS; the only FAIL entries are the known drag-and-drop pair (`drop-wait`, `dragdrop-queued`), which the runner cannot
+perform (owner check). Passing on WebView2: `preview-idle:Original/Converted/Side by side` and `expanded-idle:Original/Side by side`
+(4 s idle, no render, no scale change, no size change); `ppi-typing:*` and `ppi-section-persists:*` for both owner sequences;
+`generic-modified-lists-minimum`, `generic-restore-minimum`, `dtrpg-restore-grayscale`; `report-actions`,
+`source-preflight-uses-current-settings`, `source-preflight-wording`, `conversion-report-is-historical`, `report-default-names`;
+`footer-visible-900x600/1024x768/1280x720`. The runner window is about 1024x768 at 100 % scaling, so real display scaling and a
+human's eyes are still owner checks. Note the runner does not reproduce the owner's oscillation either way, so "idle stable" is
+evidence of no regression on WebView2, not proof of the owner's symptom's absence.
+
+Build: artifact `CindrixConverter-portable-win-x64` (id 18344770357, 121,327,876 bytes as stored), inner ZIP 122,444,223 bytes,
+SHA-256 `bca08b9e5bf23ed8fd4a6f33133b9e083f98d71ba8a0bc56fb266ef18f3c1891`. Earlier artifacts (6842cbb run 52599995993, a4bc972,
+0882cd5) are untouched. Documentation commits after the build carry `[skip ci]` and do not change the build.
