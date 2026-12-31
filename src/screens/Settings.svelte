@@ -6,6 +6,8 @@
   const e = $derived(app.engine);
   let lic = $state("");
   let validator = $state<ValidatorStatus | null>(null);
+  // the validator is probed asynchronously: until the first answer arrives it is "checking", never "not available" (CV-AT-023)
+  let validatorChecking = $state(true);
   let findings = $state<PortableFinding[] | null>(null);
   let redact = $state(true);
   let backupDir = $state("");
@@ -15,7 +17,7 @@
   async function showLic() { try { lic = await api.licenseText(); } catch (x) { toast("error", errText(x)); } }
   async function gsPath() { const f = await pickFolder(); if (f) { s.gsCustomPath = f; scheduleSave(); setTimeout(refreshEngine, 700); } }
   async function vera() { const f = await pickFile("veraPDF", ["bat", "exe", "sh", ""]); if (f) { s.verapdfPath = f; scheduleSave(); setTimeout(refreshValidator, 700); } }
-  async function refreshValidator() { try { validator = await api.validatorStatus(); } catch { validator = null; } }
+  async function refreshValidator() { validatorChecking = true; try { validator = await api.validatorStatus(); } catch { validator = null; } validatorChecking = false; }
   async function refreshPortable() { try { findings = await api.portableCheck(); } catch (x) { toast("error", errText(x)); } }
   $effect(() => { refreshValidator(); refreshPortable(); });
 
@@ -71,7 +73,8 @@
       <div class="row"><label for="cc">Parallel files</label><select id="cc" bind:value={s.concurrency} onchange={scheduleSave}><option value={1}>1 (lowest memory)</option><option value={2}>2</option><option value={3}>3</option></select></div>
       <div class="row"><label for="vp">veraPDF override (optional)</label><input id="vp" type="text" bind:value={s.verapdfPath} onchange={() => { scheduleSave(); setTimeout(refreshValidator, 700); }} placeholder="Path to a veraPDF executable, or leave empty to use the bundled veraPDF in the validators folder" /><button onclick={vera}>…</button></div>
       <div data-testid="validator-status">
-        {#if validator?.available}<span class="chip pass">available</span> {validator.version} · {validator.origin === "bundled" ? "bundled with the app" : "your configured path"} · Java: {validator.java}
+        {#if validatorChecking}<span class="chip cannotVerify" data-testid="validator-checking">checking…</span> Initialising the bundled validator (Java and veraPDF start-up can take a few seconds).
+        {:else if validator?.available}<span class="chip pass">available</span> {validator.version} · {validator.origin === "bundled" ? "bundled with the app" : "your configured path"} · Java: {validator.java}
         {:else}<span class="chip cannotVerify">not available</span> {validator?.error ?? "No validator found in the validators folder or at the path above. PDF/A output is then reported as unverified, with this reason."}{/if}
       </div>
       <p class="hint">veraPDF validates PDF/A only. No free validator for PDF/X exists here: PDF/X output is reported “Unverified” unless you validate it independently (e.g. with Acrobat Preflight or your printer's checker). The portable build bundles veraPDF (MPL-2.0 option, unmodified) and an unmodified Java runtime in its validators folder, so PDF/A validation works offline without setup; the field above is only an override. Settings are saved automatically.</p>

@@ -326,6 +326,31 @@ async function scMain(spec: Spec, rec: Rec) {
       root.style.width = old; root.style.overflow = "";
     }
   }
+  // CV-AT-004/010: the footer, status line and the problems banner stay fully visible at the supported window sizes
+  {
+    const root = document.querySelector<HTMLElement>(".app");
+    const keepDir = app.settings!.outputDir;
+    if (root) {
+      app.screen = "convert";
+      app.settings!.outputDir = ""; // produces the "conversion is disabled" problems banner
+      const [oldW, oldH] = [root.style.width, root.style.height];
+      for (const [w, h] of [[900, 600], [1024, 768], [1280, 720]]) {
+        root.style.width = w + "px"; root.style.height = h + "px"; root.style.overflow = "hidden";
+        await sleep(500);
+        const rb = root.getBoundingClientRect().bottom;
+        const probs = ['[data-testid="status"]', ".footer", '[data-testid="config-issues"]', '[data-testid="convert"]'].map((sel) => {
+          const el = q<HTMLElement>(sel);
+          if (!el) return `${sel}: missing`;
+          const r = el.getBoundingClientRect();
+          return r.bottom > rb + 1 || r.top < 0 || el.scrollHeight > el.clientHeight + 1 && getComputedStyle(el).overflowY === "hidden" ? `${sel}: clipped (bottom ${r.bottom.toFixed(0)} of ${rb.toFixed(0)})` : "";
+        }).filter(Boolean);
+        rec(`footer-visible-${w}x${h}`, probs.length === 0, probs.join("; ") || `footer, status, problems banner and Convert button fully inside ${w}x${h}`);
+      }
+      root.style.width = oldW; root.style.height = oldH; root.style.overflow = "";
+      app.settings!.outputDir = keepDir;
+      await sleep(300);
+    }
+  }
   app.screen = "settings";
   await sleep(300);
   const stx = document.querySelector(".main")?.textContent ?? "";
