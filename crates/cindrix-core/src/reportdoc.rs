@@ -123,7 +123,18 @@ impl ConversionReport {
             if checks.is_empty() {
                 return vec!["(none recorded)".into()];
             }
-            checks.iter().map(|c| format!("- [{:?}{}] {}: {}{}{}", c.status, if c.required { "" } else { ", info" }, c.title, c.reason, c.measured.as_ref().map(|m| format!(" | measured {m}")).unwrap_or_default(), c.expected.as_ref().map(|m| format!(" | expected {m}")).unwrap_or_default())).collect()
+            let mut v = Vec::new();
+            for c in checks {
+                v.push(format!("- [{:?}{}] {}: {}{}{}", c.status, if c.required { "" } else { ", info" }, c.title, c.reason, c.measured.as_ref().map(|m| format!(" | measured {m}")).unwrap_or_default(), c.expected.as_ref().map(|m| format!(" | expected {m}")).unwrap_or_default()));
+                // page-level evidence (page, value, threshold) is part of the finding
+                for e in c.evidence.iter().take(60) {
+                    v.push(format!("  - {e}"));
+                }
+                if c.evidence.len() > 60 {
+                    v.push(format!("  - ... and {} more (see the JSON report)", c.evidence.len() - 60));
+                }
+            }
+            v
         };
         out.push(("4. Original source findings".into(), {
             let mut t = vec!["These findings describe the original file. Items marked 'measured against your selected settings' compare it with the standard and correction settings chosen for this job; planned corrections (section 5) may change them in the output.".to_string()];
@@ -181,9 +192,12 @@ impl ConversionReport {
             fc.push("No fonts recorded.".into());
         }
         if let Some(i) = &self.ink {
+            if i.limit.is_none() {
+                fc.push("No total-ink limit was configured, so output ink was not checked against a limit; the measurement below is informational only.".into());
+            }
             fc.push(format!("Ink: configured limit {}; measured local maximum {:.0}% on page {}; pages over the limit: {}. {}", i.limit.map(|l| format!("{l}%")).unwrap_or_else(|| "none".into()), i.max_tac, i.max_tac_page, if i.pages_over_limit.is_empty() { "none".into() } else { i.pages_over_limit.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ") }, i.method));
         } else {
-            fc.push("Ink coverage was not measured.".into());
+            fc.push("Output ink coverage was not measured (no ink limit was configured), so no ink statement is made about the output.".into());
         }
         out.push(("9. Fonts, colour and ink".into(), fc));
 
@@ -209,7 +223,11 @@ impl ConversionReport {
 
     /// A printable PDF of the same ten sections (text only, Courier).
     pub fn to_pdf(&self) -> Vec<u8> {
-        render_pdf("Cindrix Converter report", &format!("job {}", self.job_id), &self.sections())
+        render_pdf(
+            "Conversion report",
+            &format!("Conversion report | {} | job {} | started {}", std::path::Path::new(&self.source_path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), self.job_id, self.started_at),
+            &self.sections(),
+        )
     }
 }
 
@@ -221,7 +239,7 @@ pub fn render_markdown(title: &str, sections: &[(String, Vec<String>)]) -> Strin
         for l in lines {
             s.push_str(&l.replace('\n', " "));
             s.push('\n');
-            if !l.starts_with("- ") {
+            if !l.starts_with("- ") && !l.starts_with("  - ") {
                 s.push('\n');
             }
         }
@@ -229,64 +247,265 @@ pub fn render_markdown(title: &str, sections: &[(String, Vec<String>)]) -> Strin
     s
 }
 
-/// Printable text PDF (Courier) for a list of sections. `footer_id` appears in every page footer.
-pub fn render_pdf(title: &str, footer_id: &str, sections: &[(String, Vec<String>)]) -> Vec<u8> {
-    const COLS: usize = 92;
-    const PER_PAGE: usize = 62;
-    let mut rows: Vec<(bool, String)> = vec![(true, title.to_string()), (false, String::new())];
-    for (t, lines) in sections {
-        rows.push((false, String::new()));
-        rows.push((true, t.clone()));
-        for l in lines {
-            let mut cur = String::new();
-            let indent = if l.starts_with("- ") { "  " } else { "" };
-            for w in l.split_whitespace() {
-                let w: Vec<char> = w.chars().collect();
-                for chunk in w.chunks(COLS - 4) {
-                    let word: String = chunk.iter().collect();
-                    if cur.chars().count() + word.chars().count() + 1 > COLS && !cur.is_empty() {
-                        rows.push((false, std::mem::take(&mut cur)));
-                        cur = indent.to_string();
-                    }
-                    if !cur.is_empty() && !cur.ends_with(' ') {
-                        cur.push(' ');
-                    }
-                    cur.push_str(&word);
+/// Helvetica advance widths (1/1000 em) for ASCII 32..=126, used to wrap proportional text without an external font library.
+const HELV: [u16; 95] = [
+    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667,
+    778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+];
+
+fn pdf_ascii(t: &str) -> String {
+    t.chars()
+        .map(|c| match c {
+            '\u{2013}' | '\u{2014}' => '-',
+            '\u{2018}' | '\u{2019}' => '\'',
+            '\u{201c}' | '\u{201d}' => '"',
+            '\u{00b7}' | '\u{2022}' => '*',
+            c if (c as u32) >= 32 && (c as u32) < 127 => c,
+            _ => '?',
+        })
+        .collect()
+}
+
+fn text_width(t: &str, size: f64, bold: bool) -> f64 {
+    let w: u32 = t.chars().map(|c| if (c as u32) >= 32 && (c as u32) < 127 { HELV[c as usize - 32] as u32 } else { 556 }).sum();
+    w as f64 * size / 1000.0 * if bold { 1.06 } else { 1.0 }
+}
+
+/// Wrap `t` to `width` points; over-long tokens (hashes, paths) are split by characters.
+fn wrap_text(t: &str, size: f64, bold: bool, width: f64) -> Vec<String> {
+    wrap_text_w(t, size, bold, width, width)
+}
+
+/// As `wrap_text`, with a narrower first line (room taken by a status word or marker).
+fn wrap_text_w(t: &str, size: f64, bold: bool, first: f64, width: f64) -> Vec<String> {
+    let t = pdf_ascii(t);
+    let limit = |n: usize| if n == 0 { first } else { width };
+    let mut lines = vec![];
+    let mut cur = String::new();
+    for word in t.split_whitespace() {
+        let mut word = word.to_string();
+        while text_width(&word, size, bold) > limit(lines.len()) {
+            let mut cut = String::new();
+            for ch in word.chars() {
+                if text_width(&format!("{cut}{ch}"), size, bold) > limit(lines.len()) {
+                    break;
                 }
+                cut.push(ch);
             }
-            rows.push((false, cur));
+            if cut.is_empty() {
+                break;
+            }
+            if !cur.is_empty() {
+                lines.push(std::mem::take(&mut cur));
+            }
+            word = word[cut.len()..].to_string();
+            lines.push(cut);
+        }
+        let cand = if cur.is_empty() { word.clone() } else { format!("{cur} {word}") };
+        if text_width(&cand, size, bold) > limit(lines.len()) && !cur.is_empty() {
+            lines.push(std::mem::replace(&mut cur, word));
+        } else {
+            cur = cand;
         }
     }
-    let esc = |t: &str| -> String {
-        let mut o = String::new();
-        for c in t.chars() {
-            match c {
-                '(' | ')' | '\\' => {
-                    o.push('\\');
-                    o.push(c);
+    if !cur.is_empty() || lines.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
+fn status_colour(tag: &str) -> (f64, f64, f64) {
+    match tag {
+        "Pass" => (0.10, 0.50, 0.22),
+        "Warning" => (0.72, 0.42, 0.0),
+        "Fail" => (0.76, 0.12, 0.12),
+        "CannotVerify" => (0.35, 0.35, 0.55),
+        _ => (0.3, 0.3, 0.3),
+    }
+}
+
+/// Count check lines ("- [Status...] ...") per status in a section.
+fn status_counts(lines: &[String]) -> [(usize, &'static str); 4] {
+    let mut c = [(0usize, "Pass"), (0, "Warning"), (0, "Fail"), (0, "CannotVerify")];
+    for l in lines {
+        if let Some(r) = l.strip_prefix("- [") {
+            for e in c.iter_mut() {
+                if r.starts_with(e.1) {
+                    e.0 += 1;
                 }
-                c if (c as u32) >= 32 && (c as u32) < 127 => o.push(c),
-                c if (c as u32) >= 160 && (c as u32) < 256 => o.push_str(&format!("\\{:03o}", c as u32)),
-                _ => o.push('?'),
             }
         }
-        o
-    };
-    let total = rows.len().div_ceil(PER_PAGE).max(1);
-    let pages: Vec<PageSpec> = rows
-        .chunks(PER_PAGE)
-        .enumerate()
-        .map(|(i, chunk)| {
-            let mut c = String::from("BT 11.5 TL 50 750 Td\n");
-            for (bold, t) in chunk {
-                c.push_str(&format!("/{} {} Tf ({}) Tj T*\n", if *bold { "F2" } else { "F1" }, if *bold { 11 } else { 9 }, esc(t)));
+    }
+    c
+}
+
+/// Printable report PDF: Helvetica, a title block, a findings summary, section headings, status-coloured findings with their
+/// page-level evidence indented beneath, automatic pagination and "Page X of Y" in every footer. `footer_id` identifies the
+/// report (job id, document and scope) on every page.
+pub fn render_pdf(title: &str, footer_id: &str, sections: &[(String, Vec<String>)]) -> Vec<u8> {
+    const L: f64 = 54.0;
+    const W: f64 = 504.0;
+    const TOP: f64 = 738.0;
+    const BOTTOM: f64 = 62.0;
+    struct Seg {
+        text: String,
+        bold: bool,
+        rgb: (f64, f64, f64),
+    }
+    struct Row {
+        segs: Vec<Seg>,
+        size: f64,
+        indent: f64,
+        before: f64,
+        rule_above: bool,
+        keep_next: bool,
+    }
+    let mut rows: Vec<Row> = vec![];
+    let plain = |t: String, size: f64, bold: bool, rgb| Row { segs: vec![Seg { text: t, bold, rgb }], size, indent: 0.0, before: 0.0, rule_above: false, keep_next: false };
+    // title block
+    let mut tr = plain(pdf_ascii(title), 20.0, true, (0.05, 0.12, 0.30));
+    tr.before = 0.0;
+    rows.push(tr);
+    for l in wrap_text(footer_id, 9.0, false, W) {
+        rows.push(plain(l, 9.0, false, (0.35, 0.35, 0.35)));
+    }
+    // findings summary (counts of the check lines in every findings section)
+    let mut summary: Vec<(String, [(usize, &'static str); 4])> = vec![];
+    for (t, lines) in sections {
+        if t.to_lowercase().contains("correction") {
+            continue;
+        }
+        let c = status_counts(lines);
+        if c.iter().any(|x| x.0 > 0) {
+            summary.push((t.clone(), c));
+        }
+    }
+    if !summary.is_empty() {
+        let mut h = plain("Findings summary".into(), 12.0, true, (0.05, 0.12, 0.30));
+        h.before = 14.0;
+        h.rule_above = true;
+        h.keep_next = true;
+        rows.push(h);
+        for (t, c) in &summary {
+            let mut segs = vec![Seg { text: format!("{}:   ", pdf_ascii(t.trim_start_matches(|ch: char| ch.is_ascii_digit() || ch == '.' || ch == ' '))), bold: true, rgb: (0.1, 0.1, 0.1) }];
+            for (n, tag) in c.iter() {
+                let label = if *tag == "CannotVerify" { "could not be verified" } else { *tag };
+                segs.push(Seg { text: format!("{n} {label}    "), bold: *n > 0 && *tag != "Pass", rgb: if *n > 0 { status_colour(tag) } else { (0.5, 0.5, 0.5) } });
             }
-            c.push_str("ET\n");
-            c.push_str(&format!("BT /F1 8 Tf 50 30 Td (Page {} of {}  |  {}  |  generated by Cindrix Converter) Tj ET\n", i + 1, total, esc(footer_id)));
-            PageSpec::new([0.0, 0.0, 612.0, 792.0], c).resources("/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >> /F2 << /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >> >>")
+            rows.push(Row { segs, size: 9.5, indent: 0.0, before: 2.0, rule_above: false, keep_next: false });
+        }
+    }
+    for (t, lines) in sections {
+        let mut h = plain(pdf_ascii(t), 12.0, true, (0.05, 0.12, 0.30));
+        h.before = 16.0;
+        h.rule_above = true;
+        h.keep_next = true;
+        rows.push(h);
+        for l in lines {
+            if l.is_empty() {
+                continue;
+            }
+            let sub = l.starts_with("  - ");
+            let bullet = l.starts_with("- ");
+            let body = if sub { &l[4..] } else if bullet { &l[2..] } else { l.as_str() };
+            let (size, indent) = if sub { (8.5, 28.0) } else if bullet { (9.5, 14.0) } else { (9.5, 0.0) };
+            // "[Status, info] title: text" -> coloured status word, then the text
+            let (tag, rest) = match body.strip_prefix('[').and_then(|r| r.split_once("] ")) {
+                Some((t, r)) if ["Pass", "Warning", "Fail", "CannotVerify"].iter().any(|s| t.starts_with(s)) => (Some(t.to_string()), r.to_string()),
+                _ => (None, body.to_string()),
+            };
+            let marker = if sub { "- " } else if bullet && tag.is_none() { "* " } else { "" };
+            let lead = match &tag {
+                Some(t) => {
+                    let word = t.split(',').next().unwrap_or(t).to_string();
+                    let info = t.contains("info");
+                    let label = match word.as_str() {
+                        "CannotVerify" => "COULD NOT VERIFY".to_string(),
+                        w => w.to_uppercase(),
+                    };
+                    Some((format!("{}{}  ", label, if info { " (info)" } else { "" }), status_colour(&word)))
+                }
+                None => None,
+            };
+            let lead_w = lead.as_ref().map(|(t, _)| text_width(t, size, true)).unwrap_or(0.0);
+            let avail = W - indent - text_width(marker, size, false);
+            let all = wrap_text_w(&rest, size, false, (avail - lead_w).max(60.0), avail);
+            for (i, w) in all.into_iter().enumerate() {
+                let mut segs = vec![];
+                if i == 0 {
+                    if !marker.is_empty() {
+                        segs.push(Seg { text: marker.into(), bold: false, rgb: (0.4, 0.4, 0.4) });
+                    }
+                    if let Some((t, c)) = &lead {
+                        segs.push(Seg { text: t.clone(), bold: true, rgb: *c });
+                    }
+                }
+                segs.push(Seg { text: w, bold: false, rgb: if sub { (0.25, 0.25, 0.25) } else { (0.05, 0.05, 0.05) } });
+                let ind = if i == 0 { indent } else { indent + text_width(marker, size, false) };
+                rows.push(Row { segs, size, indent: ind, before: if i == 0 { if sub { 1.0 } else { 3.5 } } else { 0.0 }, rule_above: false, keep_next: false });
+            }
+        }
+    }
+    // paginate
+    let mut pages: Vec<String> = vec![String::new()];
+    let mut y = TOP;
+    let lh = |r: &Row| r.size * 1.28;
+    let mut i = 0;
+    while i < rows.len() {
+        let r = &rows[i];
+        let mut need = r.before + lh(r);
+        if r.keep_next {
+            if let Some(n) = rows.get(i + 1) {
+                need += n.before + lh(n);
+            }
+        }
+        if y - need < BOTTOM && y < TOP {
+            pages.push(String::new());
+            y = TOP;
+        }
+        let r = &rows[i];
+        let page = pages.last_mut().unwrap();
+        if y < TOP || r.before == 0.0 {
+            y -= r.before;
+        }
+        if r.rule_above {
+            page.push_str(&format!("0.75 0.78 0.85 RG 0.6 w {:.1} {:.1} m {:.1} {:.1} l S\n", L, y + 3.0, L + W, y + 3.0));
+        }
+        y -= r.size * 1.05;
+        let mut x = L + r.indent;
+        for sg in &r.segs {
+            page.push_str(&format!("BT /{} {} Tf {:.2} {:.2} {:.2} rg {:.1} {:.1} Td ({}) Tj ET\n", if sg.bold { "F2" } else { "F1" }, r.size, sg.rgb.0, sg.rgb.1, sg.rgb.2, x, y, esc_pdf(&sg.text)));
+            x += text_width(&sg.text, r.size, sg.bold);
+        }
+        y -= r.size * 0.23;
+        i += 1;
+    }
+    let total = pages.len();
+    let specs: Vec<PageSpec> = pages
+        .into_iter()
+        .enumerate()
+        .map(|(n, mut c)| {
+            c.push_str(&format!("0.75 0.78 0.85 RG 0.6 w {L} 46 m {} 46 l S\n", L + W));
+            let foot = wrap_text(footer_id, 7.5, false, W - 90.0).into_iter().next().unwrap_or_default();
+            c.push_str(&format!("BT /F1 7.5 Tf 0.35 0.35 0.35 rg {L} 34 Td ({}) Tj ET\n", esc_pdf(&foot)));
+            let label = format!("Page {} of {}", n + 1, total);
+            c.push_str(&format!("BT /F2 8 Tf 0.2 0.2 0.2 rg {:.1} 34 Td ({label}) Tj ET\n", L + W - text_width(&label, 8.0, true)));
+            c.push_str(&format!("BT /F1 7 Tf 0.5 0.5 0.5 rg {L} 24 Td (Generated by Cindrix Converter. A measurement report, not a certification.) Tj ET\n"));
+            PageSpec::new([0.0, 0.0, 612.0, 792.0], c).resources("/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> /F2 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >> >>")
         })
         .collect();
-    build_document(&pages, |_| {})
+    build_document(&specs, |_| {})
+}
+
+fn esc_pdf(t: &str) -> String {
+    let mut o = String::new();
+    for c in pdf_ascii(t).chars() {
+        if matches!(c, '(' | ')' | '\\') {
+            o.push('\\');
+        }
+        o.push(c);
+    }
+    o
 }
 
 /// The source preflight report (before any conversion). It is a measurement of the SOURCE file against the selected
@@ -316,10 +535,11 @@ impl PreflightReport {
         let unver = self.checks.iter().filter(|c| c.required && c.status == S::CannotVerify).count();
         let mut out: Vec<(String, Vec<String>)> = vec![];
         out.push(("1. What this report is".into(), vec![
-            if src { "Source preflight: the file below was measured BEFORE conversion against the selected configuration. Nothing was converted and no output exists, so no statement is made about an output file.".to_string() } else { "Preflight of an existing file against the selected standard and profile. It is not a conversion report.".to_string() },
+            if src { "Source preflight: the file below was measured BEFORE conversion against the selected configuration. This preflight did not generate or assess any output file, so it makes no statement about one. A previous conversion of this file may have produced an output; that conversion has its own conversion report.".to_string() } else { "Preflight of an existing file against the selected standard and profile. It is not a conversion report.".to_string() },
             format!("- Required checks failed: {failed}; warnings: {warn}; required checks that could not be verified: {unver}"),
             "- Independent standards validation was not performed by a preflight. A PDF/X identifier or Ghostscript exit code is not evidence of compliance.".into(),
             "- The file was only read; it is never modified.".into(),
+            if src { "- These findings describe how suitable the SOURCE is for the selected configuration. They are not an independent determination that any output would comply with the output standard.".into() } else { "- These findings measure the file against the selected configuration; they are not a certification.".into() },
         ]));
         out.push(("2. File".into(), vec![
             format!("- Path: {}", self.path),
@@ -331,12 +551,12 @@ impl PreflightReport {
             format!("- Standard {}; colour mode {:?}; strict {}", o.standard.label(), o.color_mode, yn(o.strict)),
             format!("- Destination profile: {}", o.icc.as_ref().map(|x| x.display_name().to_string()).unwrap_or_else(|| "none".into())),
             format!("- Printer profile: {}", self.printer_name.clone().unwrap_or_else(|| "none".into())),
-            format!("- Effective resolution limits (ppi): minimum {} colour / {} gray / {} mono (0 = not checked), maximum {} ({})", o.min_effective_ppi_warn, o.min_effective_ppi_gray, o.min_effective_ppi_mono, o.max_effective_ppi_warn, if o.max_effective_ppi_enforced { "required" } else { "advisory / unset" }),
+            format!("- Effective resolution limits (ppi): minimum {} colour / {} gray / {} mono (0 = not checked; {}); maximum {} ({})", o.min_effective_ppi_warn, o.min_effective_ppi_gray, o.min_effective_ppi_mono, if o.min_effective_ppi_enforced { "required" } else { "advisory" }, o.max_effective_ppi_warn, if o.max_effective_ppi_enforced { "required" } else { "advisory / unset" }),
             format!("- Total-ink limit {}", o.tac_limit.map(|t| format!("{t}%")).unwrap_or_else(|| "none".into())),
         ]));
         let findings: Vec<String> = self.checks.iter().flat_map(|c| {
             let mut v = vec![format!("- [{:?}{}] {}{}: {}{}{}", c.status, if c.required { "" } else { ", info" }, c.title, if c.against_config { " (measured against your selected settings)" } else { "" }, c.reason, c.measured.as_ref().map(|m| format!(" | measured {m}")).unwrap_or_default(), c.expected.as_ref().map(|m| format!(" | expected {m}")).unwrap_or_default())];
-            v.extend(c.evidence.iter().map(|e| format!("- detail: {e}")));
+            v.extend(c.evidence.iter().take(200).map(|e| format!("  - {e}")));
             v
         }).collect();
         out.push(("4. Findings".into(), if findings.is_empty() { vec!["(none recorded)".into()] } else { findings }));
@@ -348,7 +568,7 @@ impl PreflightReport {
                 "- This is NOT a measurement of the converted output: conversion changes ink values, and the output is measured again after conversion. It does not show that the output meets the limit.".into(),
                 format!("- Method: {}", k.method),
             ],
-            None => vec!["Ink coverage was not measured. No ink statement is made about the source or any output.".into()],
+            None => vec!["Source ink coverage was not measured (no ink limit was configured). No ink statement is made about the source or about any output.".into()],
         }));
         let mut imgs: Vec<String> = i.images.iter().filter(|m| m.ppi_x.is_some()).take(500).map(|m| format!("- p{} {} {}x{} px, {} bpc, {}: {:.1} ppi at placed size{}", m.page, m.name, m.width, m.height, m.bpc, m.color_space, m.ppi_x.unwrap_or(0.0).min(m.ppi_y.unwrap_or(f64::MAX)), match (m.placed_w_pt, m.placed_h_pt) { (Some(w), Some(h)) => format!(" ({:.2} x {:.2} in)", w / 72.0, h / 72.0), _ => String::new() })).collect();
         if imgs.is_empty() {
@@ -361,10 +581,14 @@ impl PreflightReport {
     }
 
     pub fn to_markdown(&self) -> String {
-        render_markdown("Cindrix Converter source preflight report", &self.sections())
+        render_markdown(if self.mode == "source" { "Cindrix Converter source preflight report" } else { "Cindrix Converter output preflight report" }, &self.sections())
     }
 
     pub fn to_pdf(&self) -> Vec<u8> {
-        render_pdf("Cindrix Converter source preflight report", "preflight", &self.sections())
+        render_pdf(
+            if self.mode == "source" { "Source preflight report" } else { "Output preflight report" },
+            &format!("{} | {} | generated {}", if self.mode == "source" { "Source preflight" } else { "Output preflight" }, std::path::Path::new(&self.path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), self.generated_at),
+            &self.sections(),
+        )
     }
 }

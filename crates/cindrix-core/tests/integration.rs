@@ -1528,11 +1528,14 @@ fn cv_at_019_source_preflight_report_exports_and_separates_source_from_output() 
         remedies,
     };
     let md = rep.to_markdown();
-    assert!(md.contains("measured BEFORE conversion") && md.contains("no output exists"), "{md}");
+    assert!(md.contains("measured BEFORE conversion") && md.contains("did not generate or assess any output file") && !md.contains("no output exists"), "{md}");
     assert!(md.contains("NOT a measurement of the converted output"), "ink must be labelled as a source measurement");
     assert!(md.contains("p17") && md.contains("288.0 ppi"), "the 288 ppi placement on page 17 is listed with page and image");
     assert!(md.contains("below minimum (advisory) - p17"), "{md}");
     let pdf = rep.to_pdf();
+    if let Ok(d) = std::env::var("CINDRIX_REPORT_OUT") {
+        std::fs::write(std::path::Path::new(&d).join("source-preflight.pdf"), &pdf).unwrap();
+    }
     let path = e.tmp.join("pf.pdf");
     std::fs::write(&path, &pdf).unwrap();
     assert!(inspect::inspect_pdf(&path).unwrap().page_count >= 1);
@@ -1559,6 +1562,9 @@ fn cv_at_020_softmask_tone_page_aligns_under_x1a_and_displacement_is_detected() 
     assert!(r.output_path.is_some(), "{}", r.status_reason);
     let vis = check(&r, "out.visual");
     assert_eq!(vis.status, S::Pass, "{:?}", vis);
+    if let Ok(d) = std::env::var("CINDRIX_REPORT_OUT") {
+        std::fs::write(std::path::Path::new(&d).join("conversion-report.pdf"), r.to_pdf()).unwrap();
+    }
     // moved copy of the same page: a 2 pt shift must be reported on page 1
     let src = std::fs::read(&input).unwrap();
     let moved = String::from_utf8_lossy(&src).replace("q 225 0 0 225 100 300 cm", "q 225 0 0 225 102 300 cm");
