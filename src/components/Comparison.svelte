@@ -51,6 +51,7 @@
     const a = pathA, b = pathB, pg = page, d = renderDpi;
     const my = ++token;
     busy = true;
+    ((window as any).__cindrixCompareStats ??= { renders: 0 }).renders++;
     err = "";
     const jobs: Promise<unknown>[] = [];
     if (a) jobs.push(Promise.all([api.preview(a, pg, d), api.pageGeometry(a)]).then(([i, g]) => { if (my === token) { srcA = i; geoA = g; } }));
@@ -142,6 +143,7 @@
     <label class="hint"><input type="checkbox" bind:checked={showSafe} /> Safe area</label>
     {#if showSafe}<input type="number" step="0.0625" min="0.0625" max="1" style="width:70px" bind:value={safeIn} aria-label="Safe area inches" /><span class="hint">in</span>{/if}
     <span style="flex:1"></span>
+    <span class="hint renderstate" data-testid="lb-render-state" aria-live="polite">{busy ? "Rendering…" : ""}</span>
     <button onclick={close} data-testid="lb-close">Close (Esc)</button>
   </header>
   <div class="panes" class:two={view === "side"}>
@@ -174,11 +176,12 @@
     {/if}
     {/if}
   </div>
-  <footer class="hint">RGB rendering by Ghostscript for visual comparison; not a colour proof or soft proof. Cyan = TrimBox, magenta dashed = BleedBox, green dotted = safe-area guide. Keys: ←/→ page, +/− zoom, 0 fit page, W fit width, 1 100%, O/C/S view, T/B overlays, Esc close.{#if busy} Rendering…{/if}</footer>
+  <footer class="hint">RGB rendering by Ghostscript for visual comparison; not a colour proof or soft proof. Cyan = TrimBox, magenta dashed = BleedBox, green dotted = safe-area guide. Keys: ←/→ page, +/− zoom, 0 fit page, W fit width, 1 100%, O/C/S view, T/B overlays, Esc close.</footer>
 </div>
 <style>
   .lightbox { position: fixed; inset: 0; z-index: 60; background: #05070bf2; display: flex; flex-direction: column; outline: none; }
   header { flex: none; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); background: #0a0d13; }
+  .renderstate { display: inline-block; min-width: 6.5em; white-space: nowrap; }
   .sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 4px; }
   .panes { flex: 1 1 0; min-height: 0; overflow: hidden; display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 8px; }
   .panes.two { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }

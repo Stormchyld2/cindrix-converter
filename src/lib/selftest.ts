@@ -171,6 +171,44 @@ async function scMain(spec: Spec, rec: Rec) {
       rec("preview-fit-1to1", Math.abs(shown - i.naturalWidth) <= 2, `shown ${shown.toFixed(1)} device px, bitmap ${i.naturalWidth} px, dpr ${dpr}`);
     }
   }
+  // CV-AT-024 (Remediation 02): an idle preview must not re-render, resize or re-zoom (regular and expanded, single and side by side)
+  {
+    app.screen = "convert";
+    const st = () => ((window as any).__cindrixPreviewStats ??= { renders: 0, scaleChanges: 0 });
+    const clickSeg = async (label: string, root = ".tools .seg button") => {
+      const b = Array.from(document.querySelectorAll<HTMLButtonElement>(root)).find((x) => x.textContent?.trim() === label);
+      if (b && !b.disabled) { b.click(); return true; }
+      return false;
+    };
+    const settle = async (sel: string) => { await sleep(600); await until(() => { const i = q<HTMLImageElement>(sel); return !!i && i.complete && i.naturalWidth > 0 && !(q('[data-testid="render-state"]')?.textContent ?? "").trim(); }, 30000, "settled " + sel).catch(() => {}); };
+    for (const view of ["Original", "Converted", "Side by side"]) {
+      if (!(await clickSeg(view))) { rec("preview-idle:" + view, false, "view button unavailable"); continue; }
+      await settle(".preview img");
+      const w0 = q<HTMLImageElement>(".preview img")?.getBoundingClientRect().width ?? 0;
+      const a = { ...st() };
+      await sleep(4000);
+      const b = { ...st() };
+      const w1 = q<HTMLImageElement>(".preview img")?.getBoundingClientRect().width ?? 0;
+      const quiet = b.renders === a.renders && b.scaleChanges === a.scaleChanges && Math.abs(w1 - w0) < 0.5 && !(q('[data-testid="render-state"]')?.textContent ?? "").trim();
+      rec("preview-idle:" + view, quiet, `4 s idle: renders ${a.renders}->${b.renders}, scale changes ${a.scaleChanges}->${b.scaleChanges}, page width ${w0.toFixed(1)}->${w1.toFixed(1)} px`);
+    }
+    // expanded comparison
+    for (const view of ["Original", "Side by side"]) {
+      q<HTMLButtonElement>('[data-testid="expand-compare"]')?.click();
+      await sleep(600);
+      await clickSeg(view, '[data-testid="lightbox"] header .seg button');
+      await sleep(800);
+      await until(() => !(q('[data-testid="lb-render-state"]')?.textContent ?? "").trim() && !!q('[data-testid="lightbox"] .pg img'), 30000, "expanded settled").catch(() => {});
+      const cs = () => ((window as any).__cindrixCompareStats ??= { renders: 0 });
+      const wd = () => q<HTMLElement>('[data-testid="lightbox"] .pg')?.getBoundingClientRect().width ?? 0;
+      const a = cs().renders, w0 = wd();
+      await sleep(4000);
+      rec("expanded-idle:" + view, cs().renders === a && Math.abs(wd() - w0) < 0.5 && !(q('[data-testid="lb-render-state"]')?.textContent ?? "").trim(), `4 s idle: renders ${a}->${cs().renders}, page width ${w0.toFixed(1)}->${wd().toFixed(1)} px`);
+      q<HTMLButtonElement>('[data-testid="lb-close"]')?.click();
+      await sleep(400);
+    }
+    await clickSeg("Original");
+  }
   // CV-AT-012/013: profile limits, modified indication and restore, incompatible selections
   {
     const keepPrinter = app.settings!.printerId;

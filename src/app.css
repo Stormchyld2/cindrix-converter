@@ -58,7 +58,9 @@ input[type=checkbox] { accent-color: var(--accent); }
 .drop { margin: 10px; border: 2px dashed var(--line); border-radius: 8px; padding: 16px; text-align: center; color: var(--dim); }
 .drop.over { border-color: var(--accent); color: var(--text); background: #16233c; }
 .tools { display: flex; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-.preview { flex: 1; min-height: 120px; background: #090c12; overflow: auto; display: flex; align-items: flex-start; justify-content: center; position: relative; }
+.previewhost { flex: 1; min-height: 120px; position: relative; overflow: hidden; background: #090c12; }
+.preview { position: absolute; inset: 0; background: #090c12; overflow: auto; display: flex; align-items: flex-start; justify-content: center; }
+.renderstate { display: inline-block; min-width: 6.5em; white-space: nowrap; }
 .preview img { image-rendering: auto; background: #fff; }
 .pvwrap { flex: none; position: relative; display: block; margin: 8px; }
 .ov { position: absolute; pointer-events: none; border: 1px solid; }
