@@ -186,3 +186,49 @@ Windows run 53007071489, commit `d4090ac04d9778eefc8fc8aba6ce4cfa14d2ee3d`: 233 
 Artifact `CindrixConverter-portable-win-x64` id 18348198087 (121,328,399 bytes as stored), inner ZIP 122,444,196 bytes, SHA-256
 `8d171118ef3adbd0f5ef11f7120548f8a219bf8254796dee46406162031acd25`. The only executable change since 001d0eff is Lulu's required
 minimum resolution (profile data, one test). The 001d0eff artifact (id 18344770357) and all earlier artifacts are preserved.
+
+## Reconciliation (owner follow-up directive 2026-12-31T18:18Z)
+
+Baseline `d4090ac` (run 53007071489). Authority consulted: AGENTS.md (incl. the AMF section), AMF repository rev `efc82b5`.
+
+### Publisher specifications (Task 1)
+Full table with quotes, pages and classification: `docs/PUBLISHER-PROFILES.md`, section "Reconciliation of IngramSpark and Mixam".
+Result: one confirmed discrepancy, corrected: the IngramSpark B&W interior profile forbade CMYK although the guide only says
+"should be converted to grayscale" (p. 12). It now defaults to grayscale and allows CMYK (test
+`ingram_bw_grayscale_is_the_default_but_only_a_recommendation`). One missing requirement identified and **not** implemented: IngramSpark's
+"less than 72 ppi will be rejected" rejection floor has no separate required field; the profile note states it, and the 300/600
+specification values stay advisory because the guide does not say must for them. Mixam's resolution figures could not be
+re-verified (the checklist page failed to load); they stay advisory. Lulu, KDP and DriveThruRPG classifications are unchanged.
+Per-job overrides are untouched.
+
+### CV-AT-012, 025, 028 (Task 2)
+| | CV-AT-012 | CV-AT-025 | CV-AT-028 |
+|---|---|---|---|
+| Original finding | resolution limits ignored publisher requirements; checks used a 150 ppi default; per-class and placed-size measurement | restoring Generic left the minimum at 300 and the edit was never listed as modified; required checkbox covered only the maximum | confusing "Above ppi" multiplier, unlabelled grayscale/monochrome fields, unaudited profile data |
+| Owner decision | required only where documentation explicitly says so (decision 3) | unstated limits reset to application defaults, shown as such (decision 4) | decisions 3 and 4 apply to the data |
+| Implementation | **Implemented**: per-class limits, advisory/required min and max, Lulu minimum required | **Implemented**: app-default baseline, `basis` in deviations, `minEffectivePpiEnforced` | **Implemented**: trigger factor with calculated threshold, labels above fields, audit records for all five publishers |
+| Verification | **Verified** (unit tests, Windows selftest) for behaviour; **Partially Verified** overall | **Verified** by unit test and Windows selftest `generic-modified-lists-minimum`, `generic-restore-minimum`, `dtrpg-restore-grayscale` | **Partially Verified**: UI and data checked; Mixam resolution and Ingram 72 ppi floor open |
+| Remaining limits | owner display retest; native look of the new layout | owner retest | Mixam checklist unverified; 72 ppi floor not modelled; stored page copies, not live pages |
+| Owner action | retest with the exact fixture under Generic X-4 and a publisher profile; accept or reject | restore sequence on Generic and DriveThruRPG; accept or reject | review the profile tables; decide on the 72 ppi floor field |
+Status stays **Owner Acceptance Pending** for all three; nothing is marked accepted.
+
+### Drag and drop (Task 3)
+Evidence inspected before rerunning: `scripts/ci-selftest.ps1` (WinForms `DoDragDrop` helper driven by `SetCursorPos`/`mouse_event` on the
+runner desktop), runs 52040041142, 52046085363, 52599995993, 52997175895, 53007071489. In every run the helper printed only the app window
+rectangle and was killed after 40 s inside the modal drag loop; `DoDragDrop` never returned, so no drop was ever delivered to the app.
+Disposition of both failing steps (`drop-wait`, `dragdrop-queued`): **automation / environment limitation** (a non-interactive runner
+session cannot be given a real mouse drag), not an application defect: no evidence exists of a failed drop in the app, and the same
+handler (`onDragDropEvent` -> `addPaths`) is exercised. `dragDropEnabled` is true in `tauri.conf.json`. New in this build: selftest step
+`dragdrop-handler-event` injects the webview drag-enter and drag-drop events through the Tauri event system and checks the highlight, the
+queued file and the highlight reset (Linux WebKitGTK pass; Windows result below). **This is handler wiring only; real Explorer
+drag-and-drop remains unverified.** Manual Windows procedure: start the portable exe; from Explorer drag one PDF, then three PDFs, then a
+folder containing PDFs, onto the window; expected: the dropzone highlights while hovering, files appear in the queue with page counts,
+the Convert screen is shown, nothing is converted until Convert is pressed, the source files are unchanged; also drop a non-PDF and a
+password-protected PDF (expected: listed with an error, not queued as convertible); repeat with the window maximised and at 150 % display scaling.
+
+### PDF/X independent verification (Task 4)
+No independent PDF/X validator is available in the repository, the bundled validators (veraPDF 1.30.4 validates PDF/A only) or this
+environment (qpdf, mutool and pdfinfo are present but check PDF syntax, not PDF/X conformance, and are not offered as evidence). The
+**Unverified** classification is retained everywhere; the application and reports make no PDF/X compliance claim. Ghostscript conversion,
+the render comparison and internal checks are not substituted. To verify independently the owner needs a PDF/X validator (for example
+Acrobat Preflight or the printer's own checker) run on the exported file; a build-in validator would be a separate decision.

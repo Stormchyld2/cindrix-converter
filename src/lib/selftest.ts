@@ -3,6 +3,8 @@
 // It drives the real UI DOM (clicks real buttons, reads rendered text, image sizes and pixels) and writes a
 // JSON result. It is a scripted check, not a substitute for a human trying the app.
 import { api } from "./api";
+import { emit } from "@tauri-apps/api/event";
+import { removeItem } from "./state.svelte";
 import { loadAll, app, addPaths, refreshIcc, refreshEngine, refreshRecipes, setPrinter, setColorMode, setStandard, scheduleSave, isBusy } from "./state.svelte";
 
 interface Spec {
@@ -132,6 +134,23 @@ async function scMain(spec: Spec, rec: Rec) {
   await addPaths(spec.inputs!);
   await until(() => app.queue.length === spec.inputs!.length, 15000, "queue");
   rec("queue", true, app.queue.map((x) => x.name).join(", "));
+  // Drag-and-drop DROP HANDLER wiring: the webview's drag-drop events are injected through the Tauri event system. This proves the
+  // registered handler queues paths and resets the highlight. It does NOT prove the operating system delivers a real Explorer
+  // drag to the window; that stays an owner check (docs/ACCEPTANCE.md).
+  {
+    const last = app.queue[app.queue.length - 1];
+    const path = last.path;
+    removeItem(last.id);
+    await sleep(200);
+    const n0 = app.queue.length;
+    await emit("tauri://drag-over", { position: { x: 10, y: 10 } }).catch(() => {});
+    await emit("tauri://drag-enter", { paths: [path], position: { x: 10, y: 10 } }).catch(() => {});
+    await sleep(300);
+    const over = app.dragOver;
+    await emit("tauri://drag-drop", { paths: [path], position: { x: 10, y: 10 } }).catch(() => {});
+    await until(() => app.queue.length === n0 + 1, 15000, "handler drop").catch(() => {});
+    rec("dragdrop-handler-event", over && app.queue.length === n0 + 1 && !app.dragOver && app.screen === "convert", `highlight on enter: ${over}; queued after injected drop: ${app.queue.length - n0}; highlight cleared: ${!app.dragOver} (handler wiring only, not an OS drag)`);
+  }
   await setupOut(spec);
   rec("convert-button-enabled", !!q<HTMLButtonElement>('[data-testid="convert"]') && !q<HTMLButtonElement>('[data-testid="convert"]')!.disabled, q('[data-testid="convert"]')?.textContent ?? "missing");
   await clickConvert();

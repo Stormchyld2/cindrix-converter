@@ -362,15 +362,15 @@ pub fn builtin() -> Vec<PrinterProfile> {
         "2026-12-29",
         "full",
     )];
-    let ingram_src = vec![src("IngramSpark File Creation Guide", "https://www.ingramspark.com/hubfs/downloads/file-creation-guide.pdf", "2026-12-29", "full")];
+    let ingram_src = vec![src("IngramSpark File Creation Guide (document revision stamp 8.24.26)", "https://www.ingramspark.com/hubfs/downloads/file-creation-guide.pdf", "2026-12-31", "full")];
     let kdp_src = vec![
         src("Amazon KDP: Set trim size, bleed, and margins", "https://kdp.amazon.com/en_US/help/topic/G201857950", "2026-12-29", "full"),
         src("Amazon KDP: Format a manuscript", "https://kdp.amazon.com/en_US/help/topic/G202145060", "2026-12-26", "not re-read (guide pages from research baseline)"),
     ];
     let lulu_src = vec![src("Lulu Book Creation Guide", "https://assets.lulu.com/media/guides/en/lulu-book-creation-guide.pdf", "2026-12-29", "full")];
     let mixam_src = vec![
-        src("Mixam: How to set up your files (file setup)", "https://www.mixam.com/support/filesetup", "2026-12-27", "full for the items listed in the notes; the page gives no PDF/X version, resolution or ink limit"),
-        src("Mixam: Do your artwork files match your quote? (checklist)", "https://www.mixam.com/support/checklist", "2026-12-27", "full for the items listed in the notes; gives resolution, bleed, quiet area and page-count rule, no PDF version, ICC, fonts or ink limit"),
+        src("Mixam: How to set up your files (file setup)", "https://www.mixam.com/support/filesetup", "2026-12-31", "full for the items listed in the notes; the page gives no PDF/X version, resolution or ink limit"),
+        src("Mixam: Do your artwork files match your quote? (checklist)", "https://www.mixam.com/support/checklist", "2026-12-27 (re-fetch on 2026-12-31 failed at the site, so not re-verified)", "full for the items listed in the notes; gives resolution, bleed, quiet area and page-count rule, no PDF version, ICC, fonts or ink limit"),
     ];
     let x13 = vec![OutputStandard::PdfX1a, OutputStandard::PdfX3];
     let mut v = Vec::new();
@@ -415,7 +415,9 @@ pub fn builtin() -> Vec<PrinterProfile> {
         let mut p = base(id, name, "IngramSpark", product, kind, ingram_src.clone());
         p.allowed_standards = x13.clone();
         p.recommended_standard = OutputStandard::PdfX1a;
-        p.allowed_color_modes = if kind == "grayscale" { vec![ColorMode::Gray] } else { vec![ColorMode::Cmyk] };
+        // IngramSpark: "All images in a text file must be CMYK" (required); for black and white books "all images should be converted to
+        // grayscale" (a recommendation), so the B&W profile defaults to grayscale but does not forbid CMYK (guide revision 8.24.26, p. 11-12)
+        p.allowed_color_modes = if kind == "grayscale" { vec![ColorMode::Gray, ColorMode::Cmyk] } else { vec![ColorMode::Cmyk] };
         p.bleed_outer_in = Some(0.125);
         p.bleed_binding_in = if product == Product::Interior { Some(0.0) } else { None };
         p.min_ppi_color = Some(300);
@@ -651,5 +653,17 @@ mod tests {
         let d = p.deviations(&o);
         assert_eq!(d.len(), 1, "{d:?}");
         assert_eq!((d[0].setting.as_str(), d[0].profile_value.as_str(), d[0].current_value.as_str(), d[0].basis.as_str()), ("Minimum effective ppi (grayscale)", "300", "400", "profile"));
+    }
+
+    #[test]
+    fn ingram_bw_grayscale_is_the_default_but_only_a_recommendation() {
+        let p = builtin().into_iter().find(|p| p.id == "ingram-interior-bw").unwrap();
+        let mut o = ConversionOptions::default();
+        p.apply_to(&mut o);
+        assert_eq!(o.color_mode, ColorMode::Gray, "default follows the publisher's recommendation");
+        o.color_mode = ColorMode::Cmyk;
+        assert!(p.allowed_color_modes.contains(&ColorMode::Cmyk), "CMYK stays selectable: the guide says 'should', not 'must'");
+        let c = builtin().into_iter().find(|p| p.id == "ingram-interior-color").unwrap();
+        assert_eq!(c.allowed_color_modes, vec![ColorMode::Cmyk], "colour text files must be CMYK");
     }
 }

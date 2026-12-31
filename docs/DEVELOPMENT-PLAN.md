@@ -42,3 +42,7 @@ limits; (2) Generic Standard PDF permits all supported standards without bypassi
 publisher documentation explicitly says so (conformity fix: Lulu minimum required, KDP/DriveThruRPG/Mixam/IngramSpark advisory);
 (4) unstated profile limits restore to application defaults, shown as such. Conformity of 001d0eff was checked: 1, 2 and 4 conformed;
 3 needed the Lulu change, so a new build was produced.
+
+Follow-up 2026-12-31 (register and log): IngramSpark and Mixam re-read; Ingram B&W colour mode relaxed to a recommendation (code);
+drag-and-drop failures classified as automation limitation, handler-wiring selftest added; PDF/X remains Unverified (no independent
+validator); CV-AT-012/025/028 reconciled, owner acceptance pending.

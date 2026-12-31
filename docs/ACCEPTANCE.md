@@ -228,7 +228,7 @@ the identifiers used for the Package 02 sections; the mapping of 025 (profile re
 | 006 to 009 | Verified resolved | unit/integration tests, Windows run (Package 01); no new owner finding |
 | 010 | Partially verified | footer status moved out of flow; owner retest at supported sizes outstanding |
 | 011 | Partially verified | device-pixel render verified (`preview-fit-1to1`); owner visual confirmation outstanding |
-| 012 | Partially verified | preserved behaviours verified; advisory/required semantics approved by the owner 2026-12-31 (Lulu minimum required, others advisory); owner retest outstanding |
+| 012 | Partially verified (owner acceptance pending) | preserved behaviours verified; advisory/required semantics approved by the owner 2026-12-31 (Lulu minimum required, others advisory); owner retest outstanding |
 | 013 to 018 | Verified resolved | `cv_at_013_to_018_...`, Windows steps; Generic permitting all standards is decision 2 |
 | 019 | Partially verified | new PDF layout checked on rendered pages (Linux); in-app and Windows viewing outstanding |
 | 020 | Partially verified | owner fixture X-1a: page 17 27.3 % -> 0.65 %, all pages pass, X-4 0.48 % (Linux, exact fixture); shifts of 2 pt+ caught 21/21; Windows uses synthetic fixtures only; owner must re-run the exact file; 2 pt threshold is decision 1 |
@@ -236,11 +236,16 @@ the identifiers used for the Package 02 sections; the mapping of 025 (profile re
 | 022 | Partially verified | page, value, threshold and reason in diagnostics; tone-change note added; owner reading of the exported text outstanding |
 | 023 | Partially verified | "checking..." state implemented; Windows startup timing not observed |
 | 024 | Partially verified | cause analysed (layout feedback), not reproduced on Linux, idle selftests pass on Linux; Windows WebView2 and owner confirmation outstanding |
-| 025 | Partially verified | restore/tracking verified in tests and Windows selftest; unstated-limit reset and required-minimum semantics approved 2026-12-31; owner retest outstanding |
+| 025 | Verified in tests and Windows selftest; owner acceptance pending | restore/tracking verified in tests and Windows selftest; unstated-limit reset and required-minimum semantics approved 2026-12-31; owner retest outstanding |
 | 026 | Partially verified | both owner sequences pass with real input events on Linux; not reproduced before the fix; Windows and owner outstanding |
 | 027 | Partially verified | three explicit actions, scope-named files, numbered collisions tested; native save dialogs are an owner check |
-| 028 | Requires owner acceptance | labels and threshold display done; DriveThruRPG, KDP, Lulu read; IngramSpark and Mixam not re-read (`docs/PUBLISHER-PROFILES.md`) |
+| 028 | Partially verified (owner acceptance pending) | labels and threshold display done; all five publishers re-read 2026-12-31 except Mixam's checklist page (site error); Ingram B&W colour-mode discrepancy fixed; Ingram 72 ppi rejection floor not modelled (`docs/PUBLISHER-PROFILES.md`, REMEDIATION-02 reconciliation) |
 
 Owner decisions 2026-12-31 (all four approved: 2 pt threshold provisional; Generic Standard PDF permits all supported standards;
 required minimums only where documentation explicitly says so; unstated limits reset to application defaults) are recorded in
 `docs/REMEDIATION-02.md`. Package 02 is pending owner acceptance; PDF/X compliance stays independently unverified.
+
+Follow-up reconciliation 2026-12-31 (details in REMEDIATION-02.md): the two failing drag-and-drop steps are an automation/environment
+limitation (the scripted OLE drag never completes on the runner), not a confirmed application defect; real Explorer drag-and-drop stays an
+owner check with a written procedure; the handler wiring is exercised by selftest `dragdrop-handler-event`. PDF/X stays Unverified:
+no independent PDF/X validator exists in the repository or environment. Package 02 remains pending owner acceptance.
