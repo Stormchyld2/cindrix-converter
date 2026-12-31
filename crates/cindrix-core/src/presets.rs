@@ -54,6 +54,10 @@ pub struct PrinterProfile {
     /// True when the publisher states the maximum as a requirement; false when it is only a recommendation.
     #[serde(default)]
     pub max_ppi_enforced: bool,
+    /// True when the publisher states the minimum resolutions as a requirement (none of the built-in profiles does yet: see
+    /// docs/PUBLISHER-PROFILES.md; the owner can make the minimum required for a job).
+    #[serde(default)]
+    pub min_ppi_enforced: bool,
     pub tac_limit: Option<f32>,
     pub small_text_k_only_pt: Option<f32>,
     pub embed_fonts: bool,
@@ -88,18 +92,31 @@ impl PrinterProfile {
             o.small_text_pt = p;
         }
         o.convert_spot_colors = self.forbid_spot_colors;
-        if let Some(r) = self.min_ppi_color {
-            o.min_effective_ppi_warn = r;
-            o.compression.color.resolution = r;
+        // A limit the profile does not state is NOT inherited from the previously selected profile or from the owner's earlier
+        // edits: it returns to the application default, so selecting or restoring any profile gives one predictable result.
+        let d = ConversionOptions::default();
+        match self.min_ppi_color {
+            Some(r) => {
+                o.min_effective_ppi_warn = r;
+                o.compression.color.resolution = r;
+            }
+            None => o.min_effective_ppi_warn = d.min_effective_ppi_warn,
         }
-        if let Some(r) = self.min_ppi_gray {
-            o.min_effective_ppi_gray = r;
-            o.compression.gray.resolution = r;
+        match self.min_ppi_gray {
+            Some(r) => {
+                o.min_effective_ppi_gray = r;
+                o.compression.gray.resolution = r;
+            }
+            None => o.min_effective_ppi_gray = d.min_effective_ppi_gray,
         }
-        if let Some(r) = self.min_ppi_mono {
-            o.min_effective_ppi_mono = r;
-            o.compression.mono.resolution = r;
+        match self.min_ppi_mono {
+            Some(r) => {
+                o.min_effective_ppi_mono = r;
+                o.compression.mono.resolution = r;
+            }
+            None => o.min_effective_ppi_mono = d.min_effective_ppi_mono,
         }
+        o.min_effective_ppi_enforced = self.min_ppi_enforced && (self.min_ppi_color.is_some() || self.min_ppi_gray.is_some() || self.min_ppi_mono.is_some());
         o.max_effective_ppi_warn = self.max_ppi.unwrap_or(0);
         o.max_effective_ppi_enforced = self.max_ppi.is_some() && self.max_ppi_enforced;
         if o.compression != crate::options::Compression::for_preset(o.compression.preset) {
@@ -119,6 +136,10 @@ pub struct Deviation {
     pub setting: String,
     pub profile_value: String,
     pub current_value: String,
+    /// Where the baseline comes from: "profile" (the publisher profile states it) or "appDefault" (the profile states nothing,
+    /// so the application default applies).
+    #[serde(default)]
+    pub basis: String,
 }
 
 fn flatten(prefix: &str, v: &serde_json::Value, out: &mut Vec<(String, String)>) {
@@ -147,6 +168,7 @@ fn setting_label(key: &str) -> String {
         ("minEffectivePpiMono", "Minimum effective ppi (monochrome)"),
         ("maxEffectivePpiWarn", "Maximum effective ppi"),
         ("maxEffectivePpiEnforced", "Maximum ppi required"),
+        ("minEffectivePpiEnforced", "Minimum ppi required"),
         ("bleedInches", "Bleed (in)"),
         ("preserveTrimBleed", "Preserve trim and bleed"),
         ("compression.preset", "Image compression preset"),
@@ -186,7 +208,17 @@ impl PrinterProfile {
         a.into_iter()
             .zip(b)
             .filter(|(x, y)| x.1 != y.1)
-            .map(|(x, y)| Deviation { setting: setting_label(&x.0), profile_value: x.1, current_value: y.1 })
+            .map(|(x, y)| {
+                let stated = match x.0.as_str() {
+                    "minEffectivePpiWarn" => self.min_ppi_color.is_some(),
+                    "minEffectivePpiGray" => self.min_ppi_gray.is_some(),
+                    "minEffectivePpiMono" => self.min_ppi_mono.is_some(),
+                    "maxEffectivePpiWarn" | "maxEffectivePpiEnforced" => self.max_ppi.is_some(),
+                    "minEffectivePpiEnforced" => self.min_ppi_color.is_some() || self.min_ppi_gray.is_some() || self.min_ppi_mono.is_some(),
+                    _ => true,
+                };
+                Deviation { setting: setting_label(&x.0), profile_value: x.1, current_value: y.1, basis: if stated { "profile" } else { "appDefault" }.into() }
+            })
             .collect()
     }
 }
@@ -309,6 +341,7 @@ fn base(id: &str, name: &str, printer: &str, product: Product, kind: &str, sourc
         min_ppi_mono: None,
         max_ppi: None,
         max_ppi_enforced: false,
+        min_ppi_enforced: false,
         tac_limit: None,
         small_text_k_only_pt: None,
         embed_fonts: true,
@@ -579,5 +612,40 @@ mod tests {
         let g = apply("generic-pdf");
         assert_eq!((g.compression.color.resolution, g.compression.gray.resolution, g.compression.mono.resolution), (300, 300, 1200));
         assert_eq!(g.max_effective_ppi_warn, 0);
+    }
+
+    #[test]
+    fn unstated_profile_limits_return_to_the_application_default_and_are_tracked_and_restorable() {
+        // CV-AT-025: Generic states no minimum, so the original 150 is the baseline: an edit is listed and Restore undoes it
+        let by = |id: &str| builtin().into_iter().find(|p| p.id == id).unwrap();
+        let g = by("generic-x4");
+        let mut o = ConversionOptions::default();
+        g.apply_to(&mut o);
+        assert_eq!((o.min_effective_ppi_warn, o.min_effective_ppi_gray, o.min_effective_ppi_mono), (150, 150, 0));
+        assert!(g.deviations(&o).is_empty());
+        o.min_effective_ppi_warn = 300;
+        o.max_effective_ppi_warn = 600;
+        o.max_effective_ppi_enforced = true;
+        o.min_effective_ppi_enforced = true;
+        let d = g.deviations(&o);
+        let names: Vec<&str> = d.iter().map(|x| x.setting.as_str()).collect();
+        for n in ["Minimum effective ppi (colour)", "Maximum effective ppi", "Maximum ppi required", "Minimum ppi required"] {
+            assert!(names.contains(&n), "{n} missing from {names:?}");
+        }
+        assert!(d.iter().all(|x| x.basis == "appDefault"), "{d:?}");
+        g.apply_to(&mut o);
+        assert_eq!((o.min_effective_ppi_warn, o.max_effective_ppi_warn, o.max_effective_ppi_enforced, o.min_effective_ppi_enforced), (150, 0, false, false));
+        // selecting a publisher and then Generic must not leave the publisher's 300 behind
+        by("dtrpg-interior-color").apply_to(&mut o);
+        assert_eq!(o.min_effective_ppi_warn, 300);
+        g.apply_to(&mut o);
+        assert_eq!((o.min_effective_ppi_warn, o.min_effective_ppi_gray, o.min_effective_ppi_mono), (150, 150, 0));
+        // a publisher grayscale override is tracked against the publisher's 300
+        let p = by("dtrpg-interior-color");
+        p.apply_to(&mut o);
+        o.min_effective_ppi_gray = 400;
+        let d = p.deviations(&o);
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!((d[0].setting.as_str(), d[0].profile_value.as_str(), d[0].current_value.as_str(), d[0].basis.as_str()), ("Minimum effective ppi (grayscale)", "300", "400", "profile"));
     }
 }

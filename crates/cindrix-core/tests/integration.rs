@@ -1531,7 +1531,7 @@ fn cv_at_019_source_preflight_report_exports_and_separates_source_from_output() 
     assert!(md.contains("measured BEFORE conversion") && md.contains("no output exists"), "{md}");
     assert!(md.contains("NOT a measurement of the converted output"), "ink must be labelled as a source measurement");
     assert!(md.contains("p17") && md.contains("288.0 ppi"), "the 288 ppi placement on page 17 is listed with page and image");
-    assert!(md.contains("below minimum - p17"), "{md}");
+    assert!(md.contains("below minimum (advisory) - p17"), "{md}");
     let pdf = rep.to_pdf();
     let path = e.tmp.join("pf.pdf");
     std::fs::write(&path, &pdf).unwrap();

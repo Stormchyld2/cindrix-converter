@@ -288,6 +288,10 @@ pub struct ConversionOptions {
     /// false = advisory (reported as a warning only).
     #[serde(default)]
     pub max_effective_ppi_enforced: bool,
+    /// True when the minimum resolutions are a requirement: an output image below its minimum fails the output check (strict
+    /// mode then blocks the output). False = advisory (a warning only). The converter never raises resolution to meet a minimum.
+    #[serde(default)]
+    pub min_effective_ppi_enforced: bool,
     /// Owner acknowledgement that a font which is not embedded in the source and has no known equivalent may be
     /// replaced by the engine. Without it such a conversion does not start (no silent substitution).
     #[serde(default)]
@@ -329,6 +333,7 @@ impl Default for ConversionOptions {
             min_effective_ppi_gray: 150,
             min_effective_ppi_mono: 0,
             max_effective_ppi_enforced: false,
+            min_effective_ppi_enforced: false,
             allow_font_substitution: false,
             geometry: GeometryEdit::default(),
         }

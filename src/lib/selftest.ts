@@ -225,6 +225,40 @@ async function scMain(spec: Spec, rec: Rec) {
     q<HTMLButtonElement>('[data-testid="restore-profile"]')?.click();
     await sleep(1200);
     rec("profile-restore", app.settings!.options.minEffectivePpiWarn === 300 && !q('[data-testid="profile-modified"]'), `min ${app.settings!.options.minEffectivePpiWarn}`);
+    // CV-AT-026 owner sequences: type into the minimum-resolution fields; the section must stay open, keep focus, and commit once
+    {
+      const typeInto = async (el: HTMLInputElement, text: string) => {
+        el.focus();
+        el.select();
+        let cur = "";
+        for (const ch of text) { cur += ch; el.value = cur; el.dispatchEvent(new Event("input", { bubbles: true })); await sleep(120); }
+      };
+      const dets = () => q<HTMLDetailsElement>('[data-testid="ppi-limits"]')!;
+      const sequence = async (printer: string, fieldId: string, text: string, expectKey: "minEffectivePpiWarn" | "minEffectivePpiGray", label: string) => {
+        await setPrinter(printer);
+        await sleep(900);
+        dets().open = true;
+        await sleep(300);
+        const input = q<HTMLInputElement>("#" + fieldId)!;
+        await typeInto(input, text);
+        await sleep(1200); // longer than the save/validate/deviation debounce
+        const stillOpen = dets().open, focused = document.activeElement === input, mid = (app.settings!.options as any)[expectKey];
+        input.blur();
+        await sleep(1500);
+        const committed = (app.settings!.options as any)[expectKey];
+        rec("ppi-typing:" + label, stillOpen && focused && committed === Number(text), `section open while typing ${stillOpen}, field kept focus ${focused}, model while typing ${mid} (not committed until Enter/blur), after blur ${committed}, section open after commit ${dets().open}`);
+        rec("ppi-section-persists:" + label, dets().open, `open after commit and deviation refresh: ${dets().open}`);
+      };
+      await sequence("generic-x4", "mincol", "300", "minEffectivePpiWarn", "generic-x4 minimum colour 150->300");
+      rec("generic-modified-lists-minimum", /colour/i.test(q('[data-testid="profile-modified"]')?.textContent ?? "") && /application default/i.test(q('[data-testid="profile-modified"]')?.textContent ?? ""), (q('[data-testid="profile-modified"]')?.textContent ?? "").slice(0, 200));
+      q<HTMLButtonElement>('[data-testid="restore-profile"]')?.click();
+      await sleep(1200);
+      rec("generic-restore-minimum", app.settings!.options.minEffectivePpiWarn === 150 && !q('[data-testid="profile-modified"]'), `min colour ${app.settings!.options.minEffectivePpiWarn}`);
+      await sequence("dtrpg-interior-color", "mingray", "400", "minEffectivePpiGray", "dtrpg grayscale 300->400");
+      q<HTMLButtonElement>('[data-testid="restore-profile"]')?.click();
+      await sleep(1200);
+      rec("dtrpg-restore-grayscale", app.settings!.options.minEffectivePpiGray === 300, `gray ${app.settings!.options.minEffectivePpiGray}`);
+    }
     await setPrinter("generic-x4");
     await setStandard("pdfA2b");
     await sleep(1200);

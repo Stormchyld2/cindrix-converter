@@ -101,6 +101,7 @@ export interface Options {
   minEffectivePpiGray: number;
   minEffectivePpiMono: number;
   maxEffectivePpiEnforced: boolean;
+  minEffectivePpiEnforced: boolean;
 }
 export interface Settings {
   gsCustomPath: string;
@@ -465,4 +466,4 @@ export interface RestorePlan { created: string; appVersion: string; files: numbe
 export interface RestoreReport { restored: number; previousDataCopy: string | null }
 export interface PortableFinding { id: string; message: string; fixable: boolean }
 
-export interface Deviation { setting: string; profileValue: string; currentValue: string }
+export interface Deviation { setting: string; profileValue: string; currentValue: string; basis?: "profile" | "appDefault" }

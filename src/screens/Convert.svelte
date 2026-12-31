@@ -6,6 +6,8 @@
   import { convertEdit, STANDARD_SIZES, fromInches, toInches as toIn, round } from "../lib/geometry";
   import { bytes, standardLabel, readinessText } from "../lib/format";
   import type { Standard, ColorMode, IccCandidate, QualityInfo, Preset, Options, ImageClass, Units } from "../lib/types";
+  import { untrack } from "svelte";
+  import NumField from "../components/NumField.svelte";
   import Preview from "../components/Preview.svelte";
   import ChecksList from "../components/ChecksList.svelte";
   import CompressionModal from "../components/CompressionModal.svelte";
@@ -24,6 +26,14 @@
     const my = ++devTok;
     if (!id) { deviations = []; return; }
     profileDeviations(JSON.parse(snap), id).then((d) => { if (my === devTok) deviations = d; }).catch(() => { if (my === devTok) deviations = []; });
+  });
+  // The section's open/closed state belongs to the user. It opens by itself once, when a setting first differs from the profile,
+  // and is never re-applied by later updates (a bound `open` attribute was reset on every settings update: CV-AT-026).
+  let ppiOpen = $state(false);
+  let prevDev = 0;
+  $effect(() => {
+    const n = deviations.length;
+    untrack(() => { if (n > 0 && prevDev === 0) ppiOpen = true; prevDev = n; });
   });
   let confirmOverwrite = $state(false);
   let preflightBusy = $state(false);
@@ -210,24 +220,39 @@
         {#each qprof.notes as n}<div class="hint">• {n}</div>{/each}
         {#each quality?.limitations ?? [] as n}<div class="hint">• {n}</div>{/each}</details>{/if}
 
-      <details class="qdetail" data-testid="ppi-limits" open={deviations.length > 0}>
-        <summary class="hint">Effective resolution limits (measured at the placed size){deviations.length ? ` · ${deviations.length} setting(s) differ from the profile` : ""}</summary>
-        <div class="row check"><label for="mincol">Minimum ppi</label>
-          <input id="mincol" type="number" min="0" max="2400" style="width:76px" bind:value={o.minEffectivePpiWarn} onchange={scheduleSave} aria-label="Minimum colour ppi" /> <span class="hint">colour</span>
-          <input type="number" min="0" max="2400" style="width:76px" bind:value={o.minEffectivePpiGray} onchange={scheduleSave} aria-label="Minimum grayscale ppi" /> <span class="hint">gray</span>
-          <input type="number" min="0" max="4800" style="width:76px" bind:value={o.minEffectivePpiMono} onchange={scheduleSave} aria-label="Minimum monochrome ppi" /> <span class="hint">mono (0 = not checked)</span></div>
-        <div class="row check"><label for="maxppi">Maximum ppi</label>
-          <input id="maxppi" type="number" min="0" max="4800" style="width:76px" bind:value={o.maxEffectivePpiWarn} onchange={scheduleSave} aria-label="Maximum ppi" /> <span class="hint">0 = not checked</span>
-          <label><input type="checkbox" bind:checked={o.maxEffectivePpiEnforced} onchange={scheduleSave} /> required (an image above it fails the output)</label></div>
+      <details class="qdetail" data-testid="ppi-limits" bind:open={ppiOpen}>
+        <summary class="hint">Effective resolution limits (measured at the placed size){deviations.length ? ` · ${deviations.length} setting(s) differ from the ${prof?.name ?? "profile"} defaults` : ""}</summary>
+        <fieldset class="ppiset" data-testid="ppi-min">
+          <legend>Minimum effective resolution (ppi)</legend>
+          <div class="ppigrid">
+            <div class="ppicell"><label for="mincol">Colour</label><NumField id="mincol" bind:value={o.minEffectivePpiWarn} min={0} max={2400} label="Minimum colour ppi" oncommit={scheduleSave} /></div>
+            <div class="ppicell"><label for="mingray">Grayscale</label><NumField id="mingray" bind:value={o.minEffectivePpiGray} min={0} max={2400} label="Minimum grayscale ppi" oncommit={scheduleSave} /></div>
+            <div class="ppicell"><label for="minmono">Monochrome (1-bit)</label><NumField id="minmono" bind:value={o.minEffectivePpiMono} min={0} max={4800} label="Minimum monochrome ppi" oncommit={scheduleSave} /></div>
+            <div class="ppicell"><label for="minmode">When an image is below it</label>
+              <select id="minmode" data-testid="min-mode" value={o.minEffectivePpiEnforced ? "required" : "advisory"} onchange={(e) => { o.minEffectivePpiEnforced = (e.currentTarget as HTMLSelectElement).value === "required"; scheduleSave(); }}>
+                <option value="advisory">Advisory: warn only</option><option value="required">Required: fail the output</option></select></div>
+          </div>
+          <div class="hint">0 = not checked. Conversion never raises resolution: a required minimum cannot be met by converting, it identifies the page and image that are below it.</div>
+        </fieldset>
+        <fieldset class="ppiset" data-testid="ppi-max">
+          <legend>Maximum effective resolution (ppi)</legend>
+          <div class="ppigrid">
+            <div class="ppicell"><label for="maxppi">Any image</label><NumField id="maxppi" bind:value={o.maxEffectivePpiWarn} min={0} max={4800} label="Maximum ppi" oncommit={scheduleSave} /></div>
+            <div class="ppicell"><label for="maxmode">When an image is above it</label>
+              <select id="maxmode" data-testid="max-mode" value={o.maxEffectivePpiEnforced ? "required" : "advisory"} onchange={(e) => { o.maxEffectivePpiEnforced = (e.currentTarget as HTMLSelectElement).value === "required"; scheduleSave(); }}>
+                <option value="advisory">Advisory: warn only</option><option value="required">Required: fail the output</option></select></div>
+          </div>
+          <div class="hint">0 = not checked.</div>
+        </fieldset>
         <div class="hint">Source and output images are measured at the size they are placed on the page. Conversion only downsamples; it never raises resolution, so a low-resolution image is reported, not repaired. Overrides are your own settings: they are not shown as publisher compliance.</div>
         {#if deviations.length}<div class="warnline" role="status" data-testid="profile-modified">Modified from “{prof?.name}”:
-          <ul style="margin:2px 0 4px 18px">{#each deviations as d}<li>{d.setting}: profile {d.profileValue}, now {d.currentValue}</li>{/each}</ul>
+          <ul style="margin:2px 0 4px 18px">{#each deviations as d}<li>{d.setting}: {d.basis === "appDefault" ? "application default" : "profile"} {d.profileValue}, now {d.currentValue}</li>{/each}</ul>
           <button data-testid="restore-profile" onclick={() => setPrinter(prof!.id)}>Restore profile defaults</button></div>{/if}
       </details>
       <div class="row check"><label><input type="checkbox" bind:checked={o.embedAllFonts} onchange={scheduleSave} /> Embed All Fonts</label>
         <label><input type="checkbox" bind:checked={o.subsetFonts} onchange={scheduleSave} disabled={!o.embedAllFonts} /> Subset</label></div>
       <div class="row check"><label><input type="checkbox" bind:checked={o.preserveTrimBleed} onchange={scheduleSave} /> Preserve Trim &amp; Bleed boxes</label>
-        <input type="number" step="0.001" min="0" max="2" style="width:80px" bind:value={o.bleedInches} onchange={scheduleSave} aria-label="Bleed (in)" /> <span class="hint">in bleed</span></div>
+        <NumField bind:value={o.bleedInches} min={0} max={2} step={0.001} integer={false} width={80} label="Bleed (in)" oncommit={scheduleSave} /> <span class="hint">in bleed</span></div>
       <div class="row check"><label title="Without this, a file whose fonts are not embedded and have no known equivalent will not be converted."><input type="checkbox" data-testid="allow-font-subst" bind:checked={o.allowFontSubstitution} onchange={scheduleSave} /> Acknowledge font substitution when fonts are not embedded</label></div>
       <div class="row check"><label><input type="checkbox" bind:checked={o.reconstructMissingTrim} onchange={scheduleSave} /> Reconstruct missing TrimBox from bleed</label></div>
       <details class="geo" data-testid="geometry" open={o.geometry.enabled}>
@@ -258,10 +283,10 @@
         {/if}
       </details>
       <div class="row check"><label><input type="checkbox" bind:checked={o.preserveTransparency} onchange={scheduleSave} disabled={o.standard === "pdfX1a" || o.standard === "pdfX3" || o.standard === "pdfA1b"} /> Preserve Transparency</label>
-        {#if !o.preserveTransparency}<span class="hint">flatten @</span><input type="number" style="width:70px" min="72" max="1200" bind:value={o.flattenDpi} onchange={scheduleSave} aria-label="Flatten dpi" /><span class="hint">dpi</span>{/if}</div>
+        {#if !o.preserveTransparency}<span class="hint">flatten @</span><NumField bind:value={o.flattenDpi} min={72} max={1200} emptyAs={300} width={70} label="Flatten dpi" oncommit={scheduleSave} /><span class="hint">dpi</span>{/if}</div>
       <div class="row check"><label><input type="checkbox" bind:checked={o.convertSpotColors} onchange={scheduleSave} /> Convert Spot Colors</label></div>
       <div class="row check"><label><input type="checkbox" checked={o.tacLimit != null} onchange={(e) => { o.tacLimit = (e.target as HTMLInputElement).checked ? 300 : null; scheduleSave(); }} /> Maximum Ink Coverage (TAC)</label>
-        {#if o.tacLimit != null}<input type="number" style="width:80px" min="100" max="400" bind:value={o.tacLimit} onchange={scheduleSave} aria-label="TAC limit" /><span class="hint">% (checked, not altered)</span>{/if}</div>
+        {#if o.tacLimit != null}<NumField bind:value={o.tacLimit} min={100} max={400} emptyAs={300} width={80} label="TAC limit" oncommit={scheduleSave} /><span class="hint">% (checked, not altered)</span>{/if}</div>
       <div class="row check"><label><input type="checkbox" bind:checked={o.strict} onchange={scheduleSave} /> Strict mode (block output on failed checks)</label></div>
       {#if !o.strict}<div class="row check"><label><input type="checkbox" bind:checked={o.allowUnverifiedOutput} onchange={scheduleSave} /> Publish failed output as “-UNVERIFIED”</label></div>{/if}
       {#if hidden}<div class="hint">{hidden} library profile(s) are hidden because they do not fit the colour mode or output standard.</div>{/if}

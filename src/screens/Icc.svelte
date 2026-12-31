@@ -1,4 +1,5 @@
 <script lang="ts">
+  import NumField from "../components/NumField.svelte";
   import { api, pickFile } from "../lib/api";
   import { app, refreshIcc, scheduleSave, toast, errText } from "../lib/state.svelte";
   import type { IccInfo, IccRef, SystemProfile } from "../lib/types";
@@ -29,7 +30,7 @@
       <div class="row check"><label><input type="checkbox" bind:checked={o.blackPointCompensation} onchange={scheduleSave} /> Black point compensation</label></div>
       <div class="row"><label for="bp">Black preservation</label><select id="bp" bind:value={o.blackPreservation} onchange={scheduleSave}>
         <option value="off">Off</option><option value="kOnly">Keep K-only black as K</option><option value="kPlane">Preserve K plane</option></select></div>
-      <div class="row check"><label><input type="checkbox" bind:checked={o.checkBlackText} onchange={scheduleSave} /> Check small black text is K-only (below</label><input type="number" style="width:70px" bind:value={o.smallTextPt} onchange={scheduleSave} /><span class="hint">pt)</span></div>
+      <div class="row check"><label><input type="checkbox" bind:checked={o.checkBlackText} onchange={scheduleSave} /> Check small black text is K-only (below</label><NumField bind:value={o.smallTextPt} min={1} max={72} step={0.5} integer={false} emptyAs={9} width={70} label="Small text size (pt)" oncommit={scheduleSave} /><span class="hint">pt)</span></div>
       <h4 style="margin-top:12px">Assumed source profiles for untagged content</h4>
       {#each [["sourceRgbIcc", "RGB", 3], ["sourceGrayIcc", "Gray", 1], ["sourceCmykIcc", "CMYK", 4]] as [key, label, n]}
         <div class="row"><label for={key as string}>{label} (untagged)</label>

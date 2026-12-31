@@ -812,12 +812,14 @@ fn effective_ppi_check(id: &str, title: &str, images: &[ImageInfo], o: &Conversi
         }
     }
     let high_fails = is_output && o.max_effective_ppi_enforced && !high.is_empty();
-    let st = if high_fails { S::Fail } else if low.is_empty() && high.is_empty() { S::Pass } else { S::Warning };
-    let mut ev: Vec<String> = low.iter().take(200).map(|e| format!("below minimum - {e}")).collect();
+    let low_fails = is_output && o.min_effective_ppi_enforced && !low.is_empty();
+    let st = if high_fails || low_fails { S::Fail } else if low.is_empty() && high.is_empty() { S::Pass } else { S::Warning };
+    let req = |on: bool| if on { "required" } else { "advisory" };
+    let mut ev: Vec<String> = low.iter().take(200).map(|e| format!("below minimum ({}) - {e}", req(o.min_effective_ppi_enforced))).collect();
     if low.len() > 200 {
         ev.push(format!("... and {} more below the minimum", low.len() - 200));
     }
-    ev.extend(high.iter().take(200).map(|e| format!("above maximum - {e}")));
+    ev.extend(high.iter().take(200).map(|e| format!("above maximum ({}) - {e}", req(o.max_effective_ppi_enforced))));
     if high.len() > 200 {
         ev.push(format!("... and {} more above the maximum", high.len() - 200));
     }
@@ -825,10 +827,11 @@ fn effective_ppi_check(id: &str, title: &str, images: &[ImageInfo], o: &Conversi
         ev.push(format!("{unknown} image(s) have no determinable placed size and are not measured"));
     }
     let limits = format!(
-        "minimum {} / {} / {} ppi (colour / grayscale / monochrome; 0 = not checked), maximum {}",
+        "minimum {} / {} / {} ppi (colour / grayscale / monochrome; 0 = not checked; {}), maximum {}",
         o.min_effective_ppi_warn,
         o.min_effective_ppi_gray,
         o.min_effective_ppi_mono,
+        req(o.min_effective_ppi_enforced),
         if max == 0 { "not checked".to_string() } else { format!("{max} ppi ({})", if o.max_effective_ppi_enforced { "required by the profile" } else { "advisory" }) }
     );
     let mut r = CheckResult::new(
@@ -842,8 +845,11 @@ fn effective_ppi_check(id: &str, title: &str, images: &[ImageInfo], o: &Conversi
     .tool(tool);
     if !is_output {
         r = r.optional();
-    } else if !high_fails {
+    } else if !(high_fails || low_fails) {
         r = r.optional();
+    }
+    if low_fails {
+        r = r.measured(format!("{measured_n} images measured, {} below the REQUIRED minimum, {} above maximum; conversion never raises resolution, so the source images themselves are below the minimum", low.len(), high.len()));
     }
     r
 }
@@ -1174,9 +1180,9 @@ mod image_check_tests {
         let r = effective_ppi_check("src.ppi", "t", &imgs, &o, false, "source");
         assert_eq!(r.status, S::Warning);
         let e = r.evidence.join("\n");
-        assert!(e.contains("below minimum - p17 Im2 (colour)") && e.contains("288.0 ppi, minimum 300"), "{e}");
-        assert!(e.contains("below minimum - p5 Im4 (monochrome)") && e.contains("minimum 600"), "{e}");
-        assert!(e.contains("above maximum - p17 Im3 (grayscale)") && e.contains("maximum 400"), "{e}");
+        assert!(e.contains("below minimum (advisory) - p17 Im2 (colour)") && e.contains("288.0 ppi, minimum 300"), "{e}");
+        assert!(e.contains("below minimum (advisory) - p5 Im4 (monochrome)") && e.contains("minimum 600"), "{e}");
+        assert!(e.contains("above maximum (advisory) - p17 Im3 (grayscale)") && e.contains("maximum 400"), "{e}");
         assert!(!e.contains("Im1"), "327.68 ppi satisfies a 300 ppi minimum: {e}");
     }
 
@@ -1189,6 +1195,24 @@ mod image_check_tests {
         o.max_effective_ppi_enforced = true;
         assert_eq!(effective_ppi_check("out.ppi_range", "t", &imgs, &o, true, "output").status, S::Fail);
         // the source is never failed by the maximum: conversion can downsample it
+        assert_eq!(effective_ppi_check("src.ppi", "t", &imgs, &o, false, "source").status, S::Warning);
+    }
+
+    #[test]
+    fn a_required_minimum_fails_the_output_naming_page_image_actual_and_threshold_and_never_the_source() {
+        let mut o = ConversionOptions::default();
+        o.min_effective_ppi_warn = 300;
+        let imgs = vec![plain(17, "Im2", 144, 288.0, 8, "DeviceRGB"), plain(3, "Im1", 160, 327.68, 8, "DeviceRGB")];
+        // advisory (default): a warning, never a failure
+        let r = effective_ppi_check("out.ppi_range", "t", &imgs, &o, true, "output");
+        assert_eq!(r.status, S::Warning);
+        o.min_effective_ppi_enforced = true;
+        let r = effective_ppi_check("out.ppi_range", "t", &imgs, &o, true, "output");
+        assert_eq!(r.status, S::Fail);
+        assert!(r.required, "a required minimum takes part in strict output acceptance");
+        let e = r.evidence.join("\n");
+        assert!(e.contains("below minimum (required) - p17 Im2 (colour)") && e.contains("288.0 ppi, minimum 300 ppi") && !e.contains("Im1"), "{e}");
+        // the source is only ever reported: conversion cannot repair it
         assert_eq!(effective_ppi_check("src.ppi", "t", &imgs, &o, false, "source").status, S::Warning);
     }
 

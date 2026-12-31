@@ -125,3 +125,9 @@ pre { background: #0a0d13; border: 1px solid var(--line); padding: 8px; overflow
 .note { padding: 6px 8px; border-radius: 5px; border: 1px solid var(--warn); color: #f1d58c; background: #3a311a; font-size: 12px; margin-bottom: 8px; }
 
 .qdetail { margin: -4px 0 10px; } .qdetail table { margin: 6px 0; }
+
+.ppiset { border: 1px solid var(--line); border-radius: 6px; margin: 6px 0; padding: 4px 8px 6px; }
+.ppiset legend { color: var(--dim); padding: 0 4px; font-size: 12px; }
+.ppigrid { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: flex-end; }
+.ppicell { display: flex; flex-direction: column; gap: 2px; }
+.ppicell label { font-size: 12px; color: var(--dim); white-space: nowrap; }
